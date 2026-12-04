@@ -67,6 +67,16 @@ public final class OnDemandActivity extends Activity {
     };
     private final Random random = new Random();
     private String lastRandomId;
+    private List<Video> randomQueue;
+    private Disposable randomPageRequest;
+    private final List<Video> welcomeQueue = new ArrayList<>();
+    private Disposable welcomeRequest;
+    private WelcomeOverlay welcomeOverlay;
+    private DemandPlayer welcomePlayer;
+    private boolean welcomeReady;
+    private boolean welcomeEnabled;
+    private boolean active;
+    private final Runnable retryWelcome = this::loadWelcomePage;
     private boolean choosingRandom;
 
     private enum Section { HOME, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
@@ -140,6 +150,16 @@ public final class OnDemandActivity extends Activity {
         buildBrowser();
         showHome(null);
         updateProfile();
+        welcomeEnabled = state == null || state.getBoolean("welcomeEnabled", true);
+        if (welcomeEnabled) {
+            welcomeOverlay = new WelcomeOverlay(this);
+            welcomeOverlay.whenReady(() -> {
+                welcomeReady = true;
+                ensureWelcomePlaying();
+            });
+            screen.addView(welcomeOverlay, new FrameLayout.LayoutParams(0, 0));
+            positionDock();
+        }
         if (state != null && state.getString("query") != null) {
             filters.duration = state.getInt("duration");
             filters.date = state.getInt("date");
@@ -774,6 +794,10 @@ public final class OnDemandActivity extends Activity {
     }
 
     private boolean requestNextPage(List<Video> queue) {
+        if (queue == randomQueue) {
+            loadRandomPage(queue);
+            return true;
+        }
         if (queue != videos) return false;
         if (!loading && (failed || pages.isEmpty())) return false;
         if (!loading) loadMore();
@@ -833,45 +857,151 @@ public final class OnDemandActivity extends Activity {
         if (choosingRandom) return;
         choosingRandom = true;
         status.setText("Finding a random video…");
+        Set<String> excluded = new HashSet<>();
+        if (lastRandomId != null) excluded.add(lastRandomId);
+        request = discoveryBatch(false, excluded).subscribe(candidates -> {
+            choosingRandom = false;
+            status.setText("");
+            int start = candidates.size() > 1 ? 1 : 0;
+            lastRandomId = candidates.get(start).videoId;
+            clearRandomQueue();
+            randomQueue = candidates;
+            openVideo(candidates, start);
+        }, error -> {
+            Log.w(TAG, "Could not find a random video", error);
+            randomUnavailable();
+        }, () -> {
+            if (choosingRandom) randomUnavailable();
+        });
+    }
+
+    private void loadRandomPage(List<Video> queue) {
+        if (randomPageRequest != null && !randomPageRequest.isDisposed()) return;
+        randomPageRequest = discoveryBatch(false, recentVideos(queue)).subscribe(candidates -> {
+            if (randomQueue != queue || player == null) return;
+            queue.addAll(candidates);
+            player.trimHistory(queue);
+            player.onQueueUpdated(queue, false);
+        }, error -> {
+            Log.w(TAG, "Could not load more random videos", error);
+            if (randomQueue == queue && player != null) player.onQueueUpdated(queue, true);
+        }, () -> {
+            if (randomQueue == queue && player != null) player.onQueueUpdated(queue, true);
+        });
+    }
+
+    private void clearRandomQueue() {
+        if (randomPageRequest != null) randomPageRequest.dispose();
+        randomPageRequest = null;
+        randomQueue = null;
+    }
+
+    private Observable<List<Video>> discoveryBatch(boolean shortOnly, Set<String> excluded) {
         ContentService service = YouTubeServiceManager.instance().getContentService();
         int topic = random.nextInt(RANDOM_TOPICS.length);
         int alternate = (topic + 1 + random.nextInt(RANDOM_TOPICS.length - 1)) % RANDOM_TOPICS.length;
-        request = onScreen(randomCandidates(service, RANDOM_TOPICS[topic])
+        return onScreen(randomCandidates(service, RANDOM_TOPICS[topic], shortOnly, excluded)
                 .onErrorResumeNext(Observable.empty())
-                .switchIfEmpty(Observable.defer(() -> randomCandidates(service, RANDOM_TOPICS[alternate]))))
-                .subscribe(candidates -> {
-                    choosingRandom = false;
-                    status.setText("");
-                    Video selected = candidates.get(random.nextInt(candidates.size()));
-                    lastRandomId = selected.videoId;
-                    openVideo(Collections.singletonList(selected), 0);
-                }, error -> {
-                    Log.w(TAG, "Could not find a random video", error);
-                    randomUnavailable();
-                }, () -> {
-                    if (choosingRandom) randomUnavailable();
+                .switchIfEmpty(Observable.defer(() -> randomCandidates(service, RANDOM_TOPICS[alternate], shortOnly, excluded))))
+                .map(candidates -> {
+                    Collections.shuffle(candidates, random);
+                    return candidates;
                 });
     }
 
-    private Observable<List<Video>> randomCandidates(ContentService service, String topic) {
-        String exclude = lastRandomId;
-        return service.getSearchObserve(topic, SearchOptions.TYPE_VIDEO)
-                .map(groups -> {
-                    List<Video> candidates = new ArrayList<>();
-                    Set<String> ids = new HashSet<>();
-                    for (MediaGroup group : groups) {
-                        List<MediaItem> items = group == null ? null : group.getMediaItems();
-                        if (items == null) continue;
-                        for (MediaItem item : items) {
-                            if (item == null || item.isUpcoming() || item.isLive()) continue;
-                            String id = item.getVideoId();
-                            if (!TextUtils.isEmpty(id) && !id.equals(exclude) && ids.add(id)) {
-                                candidates.add(Video.from(item));
-                            }
-                        }
-                    }
-                    return candidates;
-                }).filter(candidates -> !candidates.isEmpty()).take(1);
+    private Observable<List<Video>> randomCandidates(ContentService service, String topic, boolean shortOnly,
+                                                    Set<String> excluded) {
+        int options = SearchOptions.TYPE_VIDEO | (shortOnly ? SearchOptions.DURATION_UNDER_4 : 0);
+        return service.getSearchObserve(topic, options).map(groups -> {
+            List<Video> candidates = new ArrayList<>();
+            Set<String> ids = new HashSet<>(excluded);
+            for (MediaGroup group : groups) {
+                List<MediaItem> items = group == null ? null : group.getMediaItems();
+                if (items == null) continue;
+                for (MediaItem item : items) {
+                    if (item == null || item.isUpcoming() || item.isLive()) continue;
+                    String id = item.getVideoId();
+                    if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
+                    Video video = Video.from(item);
+                    long duration = SearchFilters.durationOf(video);
+                    if (!shortOnly || (duration > 0 && duration < 60_000)) candidates.add(video);
+                }
+            }
+            return candidates;
+        }).filter(candidates -> !candidates.isEmpty()).take(1);
+    }
+
+    private Set<String> recentVideos(List<Video> queue) {
+        Set<String> ids = new HashSet<>();
+        for (int i = Math.max(0, queue.size() - 64); i < queue.size(); i++) ids.add(queue.get(i).videoId);
+        return ids;
+    }
+
+    private void ensureWelcomePlaying() {
+        if (!active || !welcomeEnabled || !welcomeReady || welcomePlayer != null) return;
+        if (welcomeQueue.isEmpty()) {
+            loadWelcomePage();
+        } else {
+            try {
+                welcomePlayer = new DemandPlayer(this, queue -> {
+                    loadWelcomePage();
+                    return welcomeEnabled;
+                });
+                screen.addView(welcomePlayer, new FrameLayout.LayoutParams(0, 0));
+                welcomeOverlay.bringToFront();
+                positionDock();
+                welcomePlayer.openAmbient(welcomeQueue);
+            } catch (RuntimeException | LinkageError error) {
+                Log.w(TAG, "Could not start welcome preview", error);
+                releaseWelcomePlayer();
+                welcomeQueue.clear();
+                scheduleWelcomeRetry();
+            }
+        }
+    }
+
+    private void loadWelcomePage() {
+        if (!welcomeEnabled || !active || (welcomeRequest != null && !welcomeRequest.isDisposed())) return;
+        boolean[] delivered = {false};
+        welcomeRequest = discoveryBatch(true, recentVideos(welcomeQueue)).subscribe(candidates -> {
+            if (!welcomeEnabled) return;
+            delivered[0] = true;
+            welcomeQueue.addAll(candidates.subList(0, Math.min(8, candidates.size())));
+            if (welcomePlayer == null) {
+                ensureWelcomePlaying();
+            } else {
+                welcomePlayer.trimHistory(welcomeQueue);
+                welcomePlayer.onQueueUpdated(welcomeQueue, false);
+            }
+        }, error -> scheduleWelcomeRetry(), () -> {
+            if (!delivered[0]) scheduleWelcomeRetry();
+        });
+    }
+
+    private void scheduleWelcomeRetry() {
+        screen.removeCallbacks(retryWelcome);
+        if (welcomeEnabled && active) screen.postDelayed(retryWelcome, 3_000);
+    }
+
+    private void releaseWelcomePlayer() {
+        if (welcomePlayer != null) {
+            welcomePlayer.release();
+            screen.removeView(welcomePlayer);
+            welcomePlayer = null;
+        }
+    }
+
+    private void stopWelcome() {
+        welcomeEnabled = false;
+        screen.removeCallbacks(retryWelcome);
+        if (welcomeRequest != null) welcomeRequest.dispose();
+        welcomeRequest = null;
+        releaseWelcomePlayer();
+        welcomeQueue.clear();
+        if (welcomeOverlay != null) {
+            screen.removeView(welcomeOverlay);
+            welcomeOverlay = null;
+        }
     }
 
     private void randomUnavailable() {
@@ -1077,6 +1207,8 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void openVideo(List<Video> queue, int index) {
+        stopWelcome();
+        if (queue != randomQueue) clearRandomQueue();
         boolean sameVideo = player != null && player.hasQueueItem(queue, index);
         try {
             if (player == null) {
@@ -1084,10 +1216,10 @@ public final class OnDemandActivity extends Activity {
                 screen.addView(player, new FrameLayout.LayoutParams(-1, -1));
             }
             expandPlayer();
-            if (!sameVideo) player.open(queue, index);
+            if (!sameVideo) player.open(queue, index, queue == randomQueue);
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Could not start playback", error);
-            stopPlayer();
+            releasePlayer();
             browser.setVisibility(View.VISIBLE);
             if (browserSelection != null) browserSelection.requestFocus();
             browserDialog = choices(this, "Couldn’t start playback", new CharSequence[]{"Retry", "Close"}, 1,
@@ -1126,21 +1258,33 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void positionDock() {
-        if (player == null || fullscreen || preview.getWidth() == 0) return;
+        if (fullscreen || preview.getWidth() == 0 || (player == null && welcomeOverlay == null)) return;
         Rect frame = new Rect(preview.getPaddingLeft(), preview.getPaddingTop(),
                 preview.getWidth() - preview.getPaddingRight(), preview.getHeight() - preview.getPaddingBottom());
         screen.offsetDescendantRectToMyCoords(preview, frame);
+        placeInPreview(player, frame);
+        placeInPreview(welcomePlayer, frame);
+        placeInPreview(welcomeOverlay, frame);
+    }
+
+    private void placeInPreview(View view, Rect frame) {
+        if (view == null) return;
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(frame.width(), frame.height(),
                 Gravity.TOP | Gravity.LEFT);
         dock.leftMargin = frame.left;
         dock.topMargin = frame.top;
-        player.setLayoutParams(dock);
+        view.setLayoutParams(dock);
     }
 
     private void stopPlayer() {
+        clearRandomQueue();
+        releasePlayer();
+    }
+
+    private void releasePlayer() {
         if (player == null) return;
         player.release();
-        if (player.getParent() instanceof ViewGroup) ((ViewGroup) player.getParent()).removeView(player);
+        screen.removeView(player);
         player = null;
         fullscreen = false;
         setPreviewAvailable(false);
@@ -1189,15 +1333,26 @@ public final class OnDemandActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        active = true;
         if (player != null) player.resume();
+        if (welcomePlayer != null) {
+            welcomePlayer.resume();
+            if (welcomePlayer.isWaitingForNext(welcomeQueue)) loadWelcomePage();
+        } else {
+            ensureWelcomePlaying();
+        }
     }
 
     @Override protected void onStop() {
+        active = false;
+        screen.removeCallbacks(retryWelcome);
+        if (welcomePlayer != null) welcomePlayer.suspend();
         if (player != null) player.suspend();
         super.onStop();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("welcomeEnabled", welcomeEnabled);
         state.putString("query", section == Section.SEARCH ? query : null);
         state.putString("origin", origin);
         state.putInt("row", focusIndex);
@@ -1212,6 +1367,7 @@ public final class OnDemandActivity extends Activity {
         cancelRequest();
         if (signInRequest != null) signInRequest.dispose();
         if (browserDialog != null) browserDialog.dismiss();
+        stopWelcome();
         stopPlayer();
         super.onDestroy();
     }

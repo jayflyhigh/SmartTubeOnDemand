@@ -52,7 +52,10 @@ final class DemandPlayer extends FrameLayout {
 
     private final NextPage nextPage;
     private final TextView autoplayButton;
-    private boolean autoplay;
+    private boolean autoplay = true;
+    private boolean endless;
+    private boolean ambient;
+    private boolean manualAdvance;
     private boolean awaitingNext;
     private final Activity activity;
     private final PlayerView picture;
@@ -111,7 +114,6 @@ final class DemandPlayer extends FrameLayout {
         super(activity);
         this.activity = activity;
         this.nextPage = nextPage;
-        autoplay = activity.getSharedPreferences("on_demand", Activity.MODE_PRIVATE).getBoolean("autoplay", false);
         setBackgroundColor(Color.BLACK);
         setFocusable(true);
         picture = new PlayerView(activity);
@@ -247,6 +249,7 @@ final class DemandPlayer extends FrameLayout {
         engine.setTrackSelector(selector);
         player = initializer.createPlayer(activity, new CustomOverridesRenderersFactory(activity), selector);
         engine.setPlayer(player);
+        if (ambient) player.setVolume(0f);
         picture.setPlayer(player);
     }
 
@@ -269,10 +272,9 @@ final class DemandPlayer extends FrameLayout {
 
     private void toggleAutoplay() {
         autoplay = !autoplay;
-        activity.getSharedPreferences("on_demand", Activity.MODE_PRIVATE).edit().putBoolean("autoplay", autoplay).apply();
         autoplayButton.setText(autoplay ? "Autoplay On" : "Autoplay Off");
         if (!autoplay) {
-            awaitingNext = false;
+            if (!manualAdvance) awaitingNext = false;
             if (playbackEnded) showControls();
         } else if (playbackEnded) {
             playNextAutomatically();
@@ -296,10 +298,11 @@ final class DemandPlayer extends FrameLayout {
 
     void onQueueUpdated(List<Video> list, boolean exhausted) {
         if (list != queue || !awaitingNext) return;
-        if (autoplay && index + 1 < queue.size()) {
-            if (!suspended) startVideo(index + 1, 0, false);
+        if ((autoplay || manualAdvance) && index + 1 < queue.size()) {
+            if (!suspended) startVideo(index + 1, 0, manualAdvance);
         } else if (exhausted) {
             awaitingNext = false;
+            manualAdvance = false;
             showControls();
             refresh();
         }
@@ -317,9 +320,26 @@ final class DemandPlayer extends FrameLayout {
         return button;
     }
 
-    void open(List<Video> videos, int start) {
+    void open(List<Video> videos, int start, boolean continuous) {
         queue = videos;
+        endless = continuous;
+        autoplay = true;
+        autoplayButton.setText("Autoplay On");
         load(start, 0);
+    }
+
+    void openAmbient(List<Video> videos) {
+        ambient = true;
+        player.setVolume(0f);
+        setFullscreen(false);
+        open(videos, 0, true);
+    }
+
+    void trimHistory(List<Video> list) {
+        if (list != queue || index <= 64) return;
+        int removeCount = index - 32;
+        queue.subList(0, removeCount).clear();
+        index -= removeCount;
     }
 
     void setFullscreen(boolean expanded) {
@@ -390,6 +410,7 @@ final class DemandPlayer extends FrameLayout {
         boolean shouldPlay = !suspended && (!recovering || player.getPlayWhenReady());
         playbackEnded = false;
         awaitingNext = false;
+        manualAdvance = false;
         playbackError = null;
         recovery.onEngineReleased();
         if (!recovering) recovery.onNewVideo(video);
@@ -468,6 +489,10 @@ final class DemandPlayer extends FrameLayout {
             readySince = 0;
             return;
         }
+        if (ambient && (engine.getDurationMs() >= 60_000 || engine.getPositionMs() >= 59_500)) {
+            finishVideo();
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         if (retryAfter != 0) {
             if (now >= retryAfter) {
@@ -491,6 +516,12 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void fail(String message) {
+        if (ambient) {
+            loading = false;
+            retryAfter = 0;
+            finishVideo();
+            return;
+        }
         retryAt = Math.max(lastPosition, engine.getPositionMs());
         retryAfter = 0;
         loading = false;
@@ -506,7 +537,16 @@ final class DemandPlayer extends FrameLayout {
 
     private void step(int offset) {
         int target = index + offset;
-        if (queue != null && target >= 0 && target < queue.size()) load(target, 0);
+        if (queue == null) return;
+        if (target >= 0 && target < queue.size()) {
+            load(target, 0);
+        } else if (endless && offset > 0 && !awaitingNext) {
+            awaitingNext = nextPage.request(queue);
+            manualAdvance = awaitingNext;
+            refresh();
+        } else if (endless && offset < 0 && canSeek()) {
+            engine.setPositionMs(0);
+        }
     }
 
     private boolean canSeek() {
@@ -531,6 +571,7 @@ final class DemandPlayer extends FrameLayout {
         if (playbackEnded || player.getPlaybackState() == Player.STATE_ENDED) {
             playbackEnded = false;
             awaitingNext = false;
+            manualAdvance = false;
             player.seekTo(0);
             player.setPlayWhenReady(true);
         } else {
@@ -544,6 +585,7 @@ final class DemandPlayer extends FrameLayout {
         int state = player.getPlaybackState();
         boolean reconnecting = retryAfter != 0 || (loading && recoveryAttempts > 0);
         if (!fullscreen) {
+            if (ambient) return;
             previewStatus.setVisibility(failed || reconnecting || awaitingNext ? VISIBLE : GONE);
             if (failed || reconnecting || awaitingNext) previewStatus.setText(
                     failed ? status.getText() : awaitingNext ? "Loading next video…" : "Reconnecting…");
@@ -557,8 +599,8 @@ final class DemandPlayer extends FrameLayout {
         durationTime.setText(duration > 0 ? time(duration) : "—");
         timeline.setProgress(duration > 0 ? (int) Math.max(0, Math.min(1000, (double) elapsed * 1000 / duration)) : 0);
         play.setText(playing ? "Pause" : "Play");
-        previous.setVisibility(index > 0 ? VISIBLE : INVISIBLE);
-        next.setVisibility(index + 1 < queue.size() ? VISIBLE : INVISIBLE);
+        previous.setVisibility(endless || index > 0 ? VISIBLE : INVISIBLE);
+        next.setVisibility(endless || index + 1 < queue.size() ? VISIBLE : INVISIBLE);
         retry.setVisibility(failed ? VISIBLE : GONE);
         status.setVisibility(failed || loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
         if (!failed) status.setText(awaitingNext ? "Loading next video…" : reconnecting ? "Reconnecting…"
@@ -702,7 +744,7 @@ final class DemandPlayer extends FrameLayout {
     void resume() {
         suspended = false;
         if (resumePlaying && !failed) player.setPlayWhenReady(true);
-        else if (awaitingNext && queue != null) onQueueUpdated(queue, false);
+        if (awaitingNext && queue != null) onQueueUpdated(queue, false);
         else if (autoplay && playbackEnded && overlaySuppressed) playNextAutomatically();
     }
 
