@@ -4,21 +4,14 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 
 import java.util.List;
 
-public interface PlayerEngine extends PlayerConstants, StreamTarget {
-    long getPositionMs();
+public interface PlayerEngine extends PlayerConstants, StreamTarget, PlaybackRecoveryState {
     void setPositionMs(long positionMs);
-    long getDurationMs();
     void setPlayWhenReady(boolean play);
-    boolean getPlayWhenReady();
-    boolean isPlaying();
     boolean isLoading();
-    List<FormatItem> getVideoFormats();
     List<FormatItem> getAudioFormats();
     List<FormatItem> getSubtitleFormats();
     void setFormat(FormatItem option);
-    FormatItem getVideoFormat();
     FormatItem getAudioFormat();
-    FormatItem getSubtitleFormat();
     boolean isEngineInitialized();
     void restartEngine();
     void reloadPlayback();
@@ -39,5 +32,4 @@ public interface PlayerEngine extends PlayerConstants, StreamTarget {
     void setRotationAngle(int angle);
     void setVideoFlipEnabled(boolean enabled);
     void setVideoGravity(int gravity);
-    Throwable getUnthrownError();
 }
