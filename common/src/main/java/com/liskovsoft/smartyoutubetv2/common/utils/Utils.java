@@ -970,6 +970,17 @@ public class Utils {
         try {
             Intent intent = new Intent(context, Class.forName(BOOTSTRAP_ACTIVITY_CLASS_NAME));
             intent.putExtra(IntentExtractor.RESTART_INTENT, true);
+            // Some variants replace the stock launcher with their own activity.
+            if (intent.resolveActivity(context.getPackageManager()) == null) {
+                intent = context.getPackageManager().getLeanbackLaunchIntentForPackage(context.getPackageName());
+                if (intent == null) {
+                    intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+                }
+                if (intent == null) {
+                    return;
+                }
+                intent.putExtra(IntentExtractor.RESTART_INTENT, true);
+            }
             ProcessPhoenix.triggerRebirth(context, intent);
         } catch (ClassNotFoundException e) {
             e.printStackTrace();
