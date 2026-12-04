@@ -20,6 +20,8 @@ import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrBackoffError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrReloadPlayerError;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrPoTokenError;
+import com.google.android.exoplayer2.upstream.HttpDataSource.InvalidResponseCodeException;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.PlayerView;
@@ -76,6 +78,7 @@ final class DemandPlayer extends FrameLayout {
     private boolean suspended;
     private boolean lowerQualityOnRecovery;
     private boolean retryForStall;
+    private boolean switchStreamClient;
     private boolean decoderFallbackUsed;
     private int recoveryAttempts;
     private long retryAfter;
@@ -336,21 +339,42 @@ final class DemandPlayer extends FrameLayout {
 
     private void recover(Throwable error, boolean decoderError) {
         if (retryAfter != 0 || failed || released) return;
-        if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS || (decoderError && decoderFallbackUsed)) {
-            Log.w(TAG, "Automatic playback recovery exhausted", error);
-            fail("Couldn’t continue playing this video.");
-            return;
-        }
         long delay = 1_000L * (recoveryAttempts + 1);
         reloadToken = null;
+        switchStreamClient = false;
+        int responseCode = 0;
+        boolean rejectedSession = false;
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof SabrReloadPlayerError) {
                 reloadToken = ((SabrReloadPlayerError) cause).reloadPlaybackToken;
             } else if (cause instanceof SabrBackoffError) {
                 delay = Math.max(delay, ((SabrBackoffError) cause).backoffMs);
+            } else if (cause instanceof SabrPoTokenError) {
+                rejectedSession = true;
+            } else if (cause instanceof InvalidResponseCodeException) {
+                responseCode = ((InvalidResponseCodeException) cause).responseCode;
             }
             if (cause == cause.getCause()) break;
         }
+        if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS || (decoderError && decoderFallbackUsed)) {
+            Log.w(TAG, "Automatic playback recovery exhausted", error);
+            if (decoderError) {
+                fail("The device couldn’t decode this video.");
+            } else if (responseCode != 0) {
+                fail("The video stream failed (HTTP " + responseCode + ").");
+            } else if (rejectedSession) {
+                fail("YouTube rejected the playback session.");
+            } else if (error == null) {
+                fail("The video stream stopped responding.");
+            } else if (error instanceof java.io.IOException || error instanceof java.util.concurrent.TimeoutException) {
+                fail("The video stream could not be loaded.");
+            } else {
+                fail("Couldn’t continue playing this video. Error: " + error.getClass().getSimpleName());
+            }
+            return;
+        }
+        // A rejected session can keep failing after a URL refresh with the same client.
+        switchStreamClient = !decoderError && reloadToken == null && (rejectedSession || responseCode == 403);
         if (decoderError) decoderFallbackUsed = true;
         lowerQualityOnRecovery = decoderError;
         retryForStall = error == null;
@@ -377,8 +401,13 @@ final class DemandPlayer extends FrameLayout {
             recoveryAttempts++;
             try {
                 ServiceManager service = YouTubeServiceManager.instance();
-                if (reloadToken != null) service.reloadPlayerResponse(video.videoId, reloadToken);
-                else service.invalidateFormatCache();
+                if (reloadToken != null) {
+                    service.reloadPlayerResponse(video.videoId, reloadToken);
+                } else if (switchStreamClient) {
+                    service.switchNextClientNow();
+                } else {
+                    service.invalidateFormatCache();
+                }
                 load(index, retryAt, true);
             } catch (RuntimeException | LinkageError error) {
                 retryAfter = 0;
@@ -405,7 +434,7 @@ final class DemandPlayer extends FrameLayout {
         if (bufferingSince == 0) bufferingSince = now;
         Throwable streamError = engine.getUnthrownError();
         if (streamError instanceof SabrReloadPlayerError || streamError instanceof SabrBackoffError
-                || now - bufferingSince >= BUFFERING_TIMEOUT_MS) {
+                || streamError instanceof SabrPoTokenError || now - bufferingSince >= BUFFERING_TIMEOUT_MS) {
             recover(streamError, false);
         }
     }
