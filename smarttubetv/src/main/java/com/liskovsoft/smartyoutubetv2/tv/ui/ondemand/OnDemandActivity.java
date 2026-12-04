@@ -30,6 +30,7 @@ import com.liskovsoft.mediaserviceinterfaces.SignInService;
 import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
+import com.liskovsoft.mediaserviceinterfaces.data.SearchOptions;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
@@ -44,6 +45,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import io.reactivex.Observable;
@@ -55,6 +57,17 @@ import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 public final class OnDemandActivity extends Activity {
     private static final String TAG = "OnDemandActivity";
     private static final int PAGE_TIMEOUT_SECONDS = 25;
+    private static final String[] RANDOM_TOPICS = {
+            "woodworking project", "street food", "wildlife documentary", "space science",
+            "live music performance", "short film", "art tutorial", "train journey",
+            "retro technology", "sport highlights", "history documentary", "local travel vlog",
+            "animated short", "home gardening", "gameplay", "stand up comedy",
+            "car restoration", "architecture", "ocean exploration", "fashion design",
+            "home cooking", "science experiment", "dance performance", "maker project"
+    };
+    private final Random random = new Random();
+    private String lastRandomId;
+    private boolean choosingRandom;
 
     private enum Section { HOME, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
 
@@ -305,6 +318,7 @@ public final class OnDemandActivity extends Activity {
         homeSearch = homeRow("Search", null, () -> openSearch(""));
         homeChannels = homeRow("Channels", null, () -> openLibrary(Section.CHANNELS));
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
+        homeRow("Random", null, this::playRandom);
         View target = homeSearch;
         for (String term : saved) {
             View row = homeRow(term, term, () -> newSearch(term, term));
@@ -333,6 +347,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void openSearch(String previousQuery) {
+        cancelRandom();
         Dialog dialog = dialog(this);
         LinearLayout panel = dialogPanel(this, "Search YouTube");
         EditText input = new EditText(this);
@@ -467,6 +482,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void openProfile() {
+        cancelRandom();
         accountDestination = null;
         List<Account> accounts = accountService().getAccounts();
         if (accounts == null || accounts.isEmpty()) {
@@ -579,6 +595,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void openLibrary(Section destination) {
+        cancelRandom();
         if (!accountService().isSigned()) {
             accountDestination = destination;
             beginSignIn();
@@ -639,25 +656,73 @@ public final class OnDemandActivity extends Activity {
                 return service.getChannelObserve(playlistId.startsWith("VL") ? playlistId : "VL" + playlistId)
                         .flatMapIterable(groups -> groups);
             case CHANNEL:
-                String id = channelId;
-                String videoId = channelVideoId;
-                MediaItem item = collectionItem;
-                boolean old = oldestFirst;
-                Observable<String> channel = !TextUtils.isEmpty(id) ? Observable.just(id)
-                        : YouTubeServiceManager.instance().getMediaItemService().getMetadataObserve(videoId)
-                            .filter(metadata -> !TextUtils.isEmpty(metadata.getChannelId()))
-                            .map(metadata -> metadata.getChannelId())
-                            .switchIfEmpty(Observable.error(new IllegalStateException("Channel unavailable")));
-                if (old) return channel.flatMap(value -> oldestUploads(service, value));
-                if (item != null && !TextUtils.isEmpty(id) && TextUtils.isEmpty(item.getReloadPageKey())) {
-                    return service.getGroupObserve(item)
-                            .switchIfEmpty(service.getChannelObserve(id).flatMapIterable(OnDemandActivity::uploadGroups));
-                }
-                return channel.flatMap(value -> service.getChannelObserve(value)
-                        .flatMapIterable(OnDemandActivity::uploadGroups));
+                return channelUploads(service);
             default:
                 return Observable.empty();
         }
+    }
+
+    private Observable<MediaGroup> channelUploads(ContentService service) {
+        String id = channelId;
+        String sourceVideo = channelVideoId;
+        MediaItem item = collectionItem;
+        // SmartTube's TV subscription tabs use a reload token in place of a channel ID.
+        boolean hasReloadToken = item != null && !TextUtils.isEmpty(item.getReloadPageKey());
+        if (!oldestFirst && item != null && (hasReloadToken || !TextUtils.isEmpty(id))) {
+            Observable<MediaGroup> uploads = service.getGroupObserve(item);
+            return TextUtils.isEmpty(id) ? uploads
+                    : uploads.switchIfEmpty(service.getChannelObserve(id)
+                            .flatMapIterable(OnDemandActivity::uploadGroups));
+        }
+
+        Observable<String> channel;
+        if (!TextUtils.isEmpty(id)) {
+            channel = Observable.just(id);
+        } else if (!TextUtils.isEmpty(sourceVideo)) {
+            channel = channelIdForVideo(sourceVideo);
+        } else if (hasReloadToken) {
+            channel = service.getGroupObserve(item).flatMap(group -> {
+                String groupChannel = channelIdFromGroup(group);
+                if (groupChannel != null) return Observable.just(groupChannel);
+                List<MediaItem> entries = group.getMediaItems();
+                if (entries != null) {
+                    for (MediaItem entry : entries) {
+                        if (entry != null && !TextUtils.isEmpty(entry.getVideoId())) {
+                            return channelIdForVideo(entry.getVideoId());
+                        }
+                    }
+                }
+                return Observable.empty();
+            });
+        } else {
+            channel = Observable.empty();
+        }
+
+        if (oldestFirst) {
+            return channel.switchIfEmpty(Observable.error(new SortUnavailable()))
+                    .flatMap(value -> oldestUploads(service, value));
+        }
+        return channel.switchIfEmpty(Observable.error(new IllegalStateException("Channel unavailable")))
+                .flatMap(value -> service.getChannelObserve(value).flatMapIterable(OnDemandActivity::uploadGroups));
+    }
+
+    private Observable<String> channelIdForVideo(String videoId) {
+        return YouTubeServiceManager.instance().getMediaItemService().getMetadataObserve(videoId)
+                .filter(metadata -> !TextUtils.isEmpty(metadata.getChannelId()))
+                .map(metadata -> metadata.getChannelId());
+    }
+
+    private static String channelIdFromGroup(MediaGroup group) {
+        List<MediaItem> items = group.getMediaItems();
+        if (items != null) {
+            for (MediaItem item : items) {
+                if (item != null && !TextUtils.isEmpty(item.getVideoId()) && !TextUtils.isEmpty(item.getChannelId())) {
+                    return item.getChannelId();
+                }
+            }
+        }
+        String id = group.getChannelId();
+        return id != null && id.startsWith("UC") ? id : null;
     }
 
     private static List<MediaGroup> uploadGroups(List<MediaGroup> groups) {
@@ -690,7 +755,7 @@ public final class OnDemandActivity extends Activity {
     private void appendCollection(MediaItem item) {
         boolean channel = section == Section.CHANNELS;
         String id = channel ? item.getChannelId() : item.getPlaylistId();
-        if (!channel && TextUtils.isEmpty(id)) {
+        if (TextUtils.isEmpty(id)) {
             id = !TextUtils.isEmpty(item.getReloadPageKey()) ? item.getReloadPageKey() : item.getChannelId();
         }
         if (TextUtils.isEmpty(id) || TextUtils.isEmpty(item.getTitle()) || !seenVideos.add(id)) return;
@@ -764,9 +829,67 @@ public final class OnDemandActivity extends Activity {
         });
     }
 
+    private void playRandom() {
+        if (choosingRandom) return;
+        choosingRandom = true;
+        status.setText("Finding a random video…");
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        int topic = random.nextInt(RANDOM_TOPICS.length);
+        int alternate = (topic + 1 + random.nextInt(RANDOM_TOPICS.length - 1)) % RANDOM_TOPICS.length;
+        request = onScreen(randomCandidates(service, RANDOM_TOPICS[topic])
+                .onErrorResumeNext(Observable.empty())
+                .switchIfEmpty(Observable.defer(() -> randomCandidates(service, RANDOM_TOPICS[alternate]))))
+                .subscribe(candidates -> {
+                    choosingRandom = false;
+                    status.setText("");
+                    Video selected = candidates.get(random.nextInt(candidates.size()));
+                    lastRandomId = selected.videoId;
+                    openVideo(Collections.singletonList(selected), 0);
+                }, error -> {
+                    Log.w(TAG, "Could not find a random video", error);
+                    randomUnavailable();
+                }, () -> {
+                    if (choosingRandom) randomUnavailable();
+                });
+    }
+
+    private Observable<List<Video>> randomCandidates(ContentService service, String topic) {
+        String exclude = lastRandomId;
+        return service.getSearchObserve(topic, SearchOptions.TYPE_VIDEO)
+                .map(groups -> {
+                    List<Video> candidates = new ArrayList<>();
+                    Set<String> ids = new HashSet<>();
+                    for (MediaGroup group : groups) {
+                        List<MediaItem> items = group == null ? null : group.getMediaItems();
+                        if (items == null) continue;
+                        for (MediaItem item : items) {
+                            if (item == null || item.isUpcoming() || item.isLive()) continue;
+                            String id = item.getVideoId();
+                            if (!TextUtils.isEmpty(id) && !id.equals(exclude) && ids.add(id)) {
+                                candidates.add(Video.from(item));
+                            }
+                        }
+                    }
+                    return candidates;
+                }).filter(candidates -> !candidates.isEmpty()).take(1);
+    }
+
+    private void randomUnavailable() {
+        choosingRandom = false;
+        status.setText("Couldn’t find a video. Try Random again.");
+    }
+
+    private void cancelRandom() {
+        if (choosingRandom) {
+            cancelRequest();
+            status.setText("");
+        }
+    }
+
     private void cancelRequest() {
         if (request != null) request.dispose();
         request = null;
+        choosingRandom = false;
         loading = false;
     }
 
@@ -813,6 +936,7 @@ public final class OnDemandActivity extends Activity {
 
     private void appendGroup(MediaGroup group) {
         if (group == null) return;
+        if (section == Section.CHANNEL && TextUtils.isEmpty(channelId)) channelId = channelIdFromGroup(group);
         String next = group.getNextPageKey();
         if (!TextUtils.isEmpty(next) && knownPages.add(next)) pages.addLast(group);
         List<MediaItem> items = group.getMediaItems();
@@ -949,14 +1073,18 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void openVideo(int index) {
-        boolean sameVideo = player != null && player.hasQueueItem(videos, index);
+        openVideo(videos, index);
+    }
+
+    private void openVideo(List<Video> queue, int index) {
+        boolean sameVideo = player != null && player.hasQueueItem(queue, index);
         try {
             if (player == null) {
                 player = new DemandPlayer(this, this::requestNextPage);
                 screen.addView(player, new FrameLayout.LayoutParams(-1, -1));
             }
             expandPlayer();
-            if (!sameVideo) player.open(videos, index);
+            if (!sameVideo) player.open(queue, index);
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Could not start playback", error);
             stopPlayer();
@@ -964,7 +1092,7 @@ public final class OnDemandActivity extends Activity {
             if (browserSelection != null) browserSelection.requestFocus();
             browserDialog = choices(this, "Couldn’t start playback", new CharSequence[]{"Retry", "Close"}, 1,
                     choice -> {
-                        if (choice == 0) screen.post(() -> openVideo(index));
+                        if (choice == 0) screen.post(() -> openVideo(queue, index));
                     }, () -> browserDialog = null);
         }
     }

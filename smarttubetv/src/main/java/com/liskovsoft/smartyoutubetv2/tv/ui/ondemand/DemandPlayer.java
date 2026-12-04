@@ -59,7 +59,8 @@ final class DemandPlayer extends FrameLayout {
     private final LinearLayout controls;
     private final TextView title;
     private final TextView status;
-    private final TextView times;
+    private final TextView elapsedTime;
+    private final TextView durationTime;
     private final TextView play;
     private final TextView previous;
     private final TextView next;
@@ -93,7 +94,7 @@ final class DemandPlayer extends FrameLayout {
     private long lastPosition;
     private int loadGeneration;
     private final TextView previewStatus;
-    private boolean hiddenByBack;
+    private boolean overlaySuppressed;
     private long retryAt;
     private long interactionAt;
     private final Runnable ticker = new Runnable() {
@@ -127,29 +128,38 @@ final class DemandPlayer extends FrameLayout {
         addView(previewStatus, new LayoutParams(-1, -2, Gravity.BOTTOM));
 
         controls = column(activity);
-        controls.setBackground(surface(activity, 0xf0102951, BORDER));
-        int pad = dp(activity, 12);
-        controls.setPadding(pad, pad, pad, pad);
+        controls.setBackground(surface(activity, 0xfa102951, BORDER));
+        int pad = dp(activity, 16);
+        controls.setPadding(pad, dp(activity, 12), pad, dp(activity, 12));
         LayoutParams overlay = new LayoutParams(-1, -2, Gravity.BOTTOM);
-        overlay.setMargins(dp(activity, 32), 0, dp(activity, 32), dp(activity, 22));
+        overlay.setMargins(dp(activity, 36), 0, dp(activity, 36), dp(activity, 24));
         addView(controls, overlay);
 
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        controls.addView(header, new LinearLayout.LayoutParams(-1, -2));
         title = text(activity, "", 23, WHITE);
+        title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        controls.addView(title);
-        status = text(activity, "", 16, MUTED);
-        controls.addView(status);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        status = text(activity, "", 15, YELLOW);
+        status.setMaxLines(2);
+        status.setMaxWidth(dp(activity, 240));
+        status.setPadding(dp(activity, 12), 0, 0, 0);
+        header.addView(status);
 
         LinearLayout progress = new LinearLayout(activity);
         progress.setGravity(Gravity.CENTER_VERTICAL);
-        controls.addView(progress);
-        times = text(activity, "", 16, WHITE);
-        times.setMinWidth(dp(activity, 120));
-        progress.addView(times);
+        progress.setPadding(0, dp(activity, 2), 0, dp(activity, 5));
+        controls.addView(progress, new LinearLayout.LayoutParams(-1, -2));
+        elapsedTime = text(activity, "", 15, WHITE);
+        elapsedTime.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        progress.addView(elapsedTime, new LinearLayout.LayoutParams(dp(activity, 64), -2));
         timeline = new SeekBar(activity);
         timeline.setMax(1000);
         timeline.setFocusable(true);
+        timeline.setId(View.generateViewId());
         timeline.setContentDescription("Timeline, use left and right to seek");
         timeline.setProgressTintList(ColorStateList.valueOf(YELLOW));
         timeline.setThumbTintList(ColorStateList.valueOf(YELLOW));
@@ -167,18 +177,29 @@ final class DemandPlayer extends FrameLayout {
                 if (user) scrub(position);
             }
         });
-        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 36), 1));
+        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 38), 1));
+        durationTime = text(activity, "", 15, MUTED);
+        durationTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        progress.addView(durationTime, new LinearLayout.LayoutParams(dp(activity, 64), -2));
 
         LinearLayout transport = new LinearLayout(activity);
         controls.addView(transport);
         previous = button(transport, "Previous", () -> step(-1));
-        button(transport, "−10 sec", () -> seek(-10_000));
+        button(transport, "Rewind 10s", () -> seek(-10_000));
         play = button(transport, "Pause", this::toggle);
-        button(transport, "+10 sec", () -> seek(10_000));
+        play.setId(View.generateViewId());
+        timeline.setNextFocusDownId(play.getId());
+        play.setNextFocusUpId(timeline.getId());
+        button(transport, "Forward 10s", () -> seek(10_000));
         next = button(transport, "Next", () -> step(1));
 
+        View separator = new View(activity);
+        separator.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams divider = new LinearLayout.LayoutParams(-1, dp(activity, 1));
+        divider.topMargin = dp(activity, 9);
+        divider.bottomMargin = dp(activity, 8);
+        controls.addView(separator, divider);
         LinearLayout settings = new LinearLayout(activity);
-        settings.setPadding(0, dp(activity, 4), 0, 0);
         controls.addView(settings);
         button(settings, "Captions", () -> tracks(true));
         button(settings, "Speed", this::speed);
@@ -235,28 +256,36 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(false);
         recovery.onFinish();
         if (autoplay) {
+            overlaySuppressed = true;
+            hideControls();
             int generation = loadGeneration;
             post(() -> {
                 if (!released && playbackEnded && loadGeneration == generation && autoplay) playNextAutomatically();
             });
+        } else if (fullscreen) {
+            showControls();
         }
-        if (fullscreen) showControls();
     }
 
     private void toggleAutoplay() {
         autoplay = !autoplay;
         activity.getSharedPreferences("on_demand", Activity.MODE_PRIVATE).edit().putBoolean("autoplay", autoplay).apply();
         autoplayButton.setText(autoplay ? "Autoplay On" : "Autoplay Off");
-        if (!autoplay) awaitingNext = false;
-        else if (playbackEnded) playNextAutomatically();
+        if (!autoplay) {
+            awaitingNext = false;
+            if (playbackEnded) showControls();
+        } else if (playbackEnded) {
+            playNextAutomatically();
+        }
     }
 
     private void playNextAutomatically() {
         if (queue == null || suspended || awaitingNext) return;
         if (index + 1 < queue.size()) {
-            step(1);
+            startVideo(index + 1, 0, false);
         } else {
             awaitingNext = nextPage.request(queue);
+            if (!awaitingNext) showControls();
             refresh();
         }
     }
@@ -267,11 +296,11 @@ final class DemandPlayer extends FrameLayout {
 
     void onQueueUpdated(List<Video> list, boolean exhausted) {
         if (list != queue || !awaitingNext) return;
-        if (autoplay && !suspended && index + 1 < queue.size()) {
-            awaitingNext = false;
-            step(1);
+        if (autoplay && index + 1 < queue.size()) {
+            if (!suspended) startVideo(index + 1, 0, false);
         } else if (exhausted) {
             awaitingNext = false;
+            showControls();
             refresh();
         }
     }
@@ -298,7 +327,7 @@ final class DemandPlayer extends FrameLayout {
         setFocusable(expanded);
         setDescendantFocusability(expanded ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
         if (expanded) {
-            hiddenByBack = false;
+            overlaySuppressed = false;
             showControls();
         } else {
             hideControls();
@@ -327,10 +356,19 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void load(int position, long start) {
+        startVideo(position, start, true);
+    }
+
+    private void startVideo(int position, long start, boolean revealControls) {
         recoveryAttempts = 0;
         recoveryVideoFormat = null;
         qualityOverride = null;
+        if (!revealControls) {
+            overlaySuppressed = true;
+            hideControls();
+        }
         load(position, start, false);
+        if (revealControls && !failed) showControls();
     }
 
     private void retryManually() {
@@ -371,10 +409,7 @@ final class DemandPlayer extends FrameLayout {
         engine.selectFormat(data.getFormat(FormatItem.TYPE_SUBTITLE));
         engine.setVideo(video);
         player.setPlayWhenReady(shouldPlay);
-        if (!recovering) {
-            title.setText(video.getTitle());
-            if (fullscreen) showControls();
-        }
+        if (!recovering) title.setText(video.getTitle());
         refresh();
 
         try {
@@ -518,16 +553,17 @@ final class DemandPlayer extends FrameLayout {
         boolean playing = player.getPlayWhenReady() && state != Player.STATE_ENDED;
         long duration = engine.getDurationMs();
         long elapsed = engine.getPositionMs();
-        times.setText(time(elapsed) + " / " + (duration > 0 ? time(duration) : "—"));
+        elapsedTime.setText(time(elapsed));
+        durationTime.setText(duration > 0 ? time(duration) : "—");
         timeline.setProgress(duration > 0 ? (int) Math.max(0, Math.min(1000, (double) elapsed * 1000 / duration)) : 0);
         play.setText(playing ? "Pause" : "Play");
-        previous.setVisibility(index > 0 ? VISIBLE : GONE);
-        next.setVisibility(index + 1 < queue.size() ? VISIBLE : GONE);
+        previous.setVisibility(index > 0 ? VISIBLE : INVISIBLE);
+        next.setVisibility(index + 1 < queue.size() ? VISIBLE : INVISIBLE);
         retry.setVisibility(failed ? VISIBLE : GONE);
         status.setVisibility(failed || loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
         if (!failed) status.setText(awaitingNext ? "Loading next video…" : reconnecting ? "Reconnecting…"
                 : loading ? "Loading video…" : "Buffering…");
-        if (!playing && !hiddenByBack && controls.getVisibility() != VISIBLE) showControls();
+        if (!playing && !overlaySuppressed && controls.getVisibility() != VISIBLE) showControls();
         if (playing && state == Player.STATE_READY && menu == null
                 && SystemClock.uptimeMillis() - interactionAt >= 4500) hideControls();
     }
@@ -535,10 +571,10 @@ final class DemandPlayer extends FrameLayout {
     private void showControls() {
         if (!fullscreen) return;
         interactionAt = SystemClock.uptimeMillis();
-        hiddenByBack = false;
+        overlaySuppressed = false;
         if (controls.getVisibility() != VISIBLE || !controls.hasFocus()) {
             controls.setVisibility(VISIBLE);
-            play.requestFocus();
+            timeline.requestFocus();
         }
         updateCaptionPosition();
     }
@@ -566,7 +602,7 @@ final class DemandPlayer extends FrameLayout {
             return true;
         }
         if (controls.getVisibility() != VISIBLE) return false;
-        hiddenByBack = true;
+        overlaySuppressed = true;
         hideControls();
         return true;
     }
@@ -667,6 +703,7 @@ final class DemandPlayer extends FrameLayout {
         suspended = false;
         if (resumePlaying && !failed) player.setPlayWhenReady(true);
         else if (awaitingNext && queue != null) onQueueUpdated(queue, false);
+        else if (autoplay && playbackEnded && overlaySuppressed) playNextAutomatically();
     }
 
     void release() {
