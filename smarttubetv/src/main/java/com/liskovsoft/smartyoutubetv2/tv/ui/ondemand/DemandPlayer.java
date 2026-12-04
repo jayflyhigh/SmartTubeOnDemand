@@ -15,8 +15,11 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import com.google.android.exoplayer2.ExoPlaybackException;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrBackoffError;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrReloadPlayerError;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.PlayerView;
@@ -27,6 +30,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.Pla
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.TrackSelectorManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
@@ -41,6 +45,9 @@ import io.reactivex.disposables.Disposable;
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
 final class DemandPlayer extends FrameLayout {
+    private static final String TAG = "DemandPlayer";
+    private static final int MAX_RECOVERY_ATTEMPTS = 2;
+    private static final long BUFFERING_TIMEOUT_MS = 20_000;
     private final Activity activity;
     private final PlayerView picture;
     private final LinearLayout controls;
@@ -66,12 +73,26 @@ final class DemandPlayer extends FrameLayout {
     private boolean failed;
     private boolean released;
     private boolean resumePlaying;
+    private boolean suspended;
+    private boolean lowerQualityOnRecovery;
+    private boolean retryForStall;
+    private boolean decoderFallbackUsed;
+    private int recoveryAttempts;
+    private long retryAfter;
+    private long bufferingSince;
+    private long readySince;
+    private long readyPosition;
+    private long lastPosition;
+    private int loadGeneration;
+    private String reloadToken;
+    private final TextView previewStatus;
     private boolean hiddenByBack;
     private long retryAt;
     private long interactionAt;
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (!released) {
+                checkPlayback();
                 refresh();
                 postDelayed(this, 500);
             }
@@ -89,6 +110,12 @@ final class DemandPlayer extends FrameLayout {
         picture.setFocusable(false);
         picture.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         addView(picture, new LayoutParams(-1, -1));
+        previewStatus = text(activity, "", 14, WHITE);
+        previewStatus.setBackgroundColor(PANEL);
+        previewStatus.setGravity(Gravity.CENTER);
+        previewStatus.setPadding(dp(activity, 8), dp(activity, 5), dp(activity, 8), dp(activity, 5));
+        previewStatus.setVisibility(GONE);
+        addView(previewStatus, new LayoutParams(-1, -2, Gravity.BOTTOM));
 
         controls = column(activity);
         controls.setBackground(surface(activity, 0xf0102951, BORDER));
@@ -147,7 +174,7 @@ final class DemandPlayer extends FrameLayout {
         button(settings, "Captions", () -> tracks(true));
         button(settings, "Speed", this::speed);
         button(settings, "Quality", () -> tracks(false));
-        retry = button(settings, "Retry", () -> load(index, retryAt));
+        retry = button(settings, "Retry", this::retryManually);
         retry.setVisibility(GONE);
 
         selector = new RestoreTrackSelector(new AdaptiveTrackSelection.Factory());
@@ -155,8 +182,18 @@ final class DemandPlayer extends FrameLayout {
         engine = new ExoPlayerController(activity, new BasePlayerController() {
             @Override public void onEngineError(int type, int rendererIndex, Throwable error) {
                 // Defer until ExoPlayer finishes dispatching the state change.
+                int generation = loadGeneration;
                 activity.getWindow().getDecorView().post(() -> {
-                    if (!released && engineErrorIsCurrent()) fail("Playback stopped. Try the video again.");
+                    if (!released && generation == loadGeneration && engineErrorIsCurrent()) {
+                        boolean decoderError = type == ExoPlaybackException.TYPE_RENDERER
+                                && rendererIndex == TrackSelectorManager.RENDERER_INDEX_VIDEO;
+                        if (type == ExoPlaybackException.TYPE_SOURCE || decoderError) {
+                            recover(error, decoderError);
+                        } else {
+                            Log.w(TAG, "Playback engine failed", error);
+                            fail("This video stopped playing.");
+                        }
+                    }
                 });
             }
 
@@ -202,6 +239,7 @@ final class DemandPlayer extends FrameLayout {
             hideControls();
         }
         updateCaptionPosition();
+        refresh();
     }
 
     @Override protected void onAttachedToWindow() {
@@ -224,18 +262,46 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void load(int position, long start) {
+        recoveryAttempts = 0;
+        decoderFallbackUsed = false;
+        reloadToken = null;
+        lowerQualityOnRecovery = false;
+        load(position, start, false);
+    }
+
+    private void retryManually() {
+        YouTubeServiceManager.instance().invalidateFormatCache();
+        load(index, retryAt);
+    }
+
+    private void load(int position, long start, boolean recovering) {
         if (request != null) request.dispose();
+        loadGeneration++;
         index = position;
         video = queue.get(index).copy();
         retryAt = start;
+        lastPosition = start;
+        retryAfter = 0;
+        bufferingSince = 0;
+        readySince = 0;
         loading = true;
         failed = false;
+        boolean shouldPlay = !suspended && (!recovering || player.getPlayWhenReady());
         player.stop(true);
-        autoQuality();
+        if (!recovering) autoQuality();
+        if (recovering && lowerQualityOnRecovery) {
+            engine.selectFormat(FormatItem.VIDEO_AUTO);
+            selector.setParameters(selector.buildUponParameters()
+                    .setMaxVideoSize(1280, 720)
+                    .setMaxVideoFrameRate(30));
+        }
+        lowerQualityOnRecovery = false;
         engine.setVideo(video);
-        player.setPlayWhenReady(true);
-        title.setText(video.getTitle());
-        if (fullscreen) showControls();
+        player.setPlayWhenReady(shouldPlay);
+        if (!recovering) {
+            title.setText(video.getTitle());
+            if (fullscreen) showControls();
+        }
         refresh();
 
         try {
@@ -265,12 +331,89 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void loadFailed(Throwable error) {
-        Log.w("DemandPlayer", "Could not start the video", error);
-        fail("Couldn’t load this video. Try again.");
+        recover(error, false);
+    }
+
+    private void recover(Throwable error, boolean decoderError) {
+        if (retryAfter != 0 || failed || released) return;
+        if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS || (decoderError && decoderFallbackUsed)) {
+            Log.w(TAG, "Automatic playback recovery exhausted", error);
+            fail("Couldn’t continue playing this video.");
+            return;
+        }
+        long delay = 1_000L * (recoveryAttempts + 1);
+        reloadToken = null;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SabrReloadPlayerError) {
+                reloadToken = ((SabrReloadPlayerError) cause).reloadPlaybackToken;
+            } else if (cause instanceof SabrBackoffError) {
+                delay = Math.max(delay, ((SabrBackoffError) cause).backoffMs);
+            }
+            if (cause == cause.getCause()) break;
+        }
+        if (decoderError) decoderFallbackUsed = true;
+        lowerQualityOnRecovery = decoderError;
+        retryForStall = error == null;
+        loading = false;
+        retryAt = Math.max(lastPosition, engine.getPositionMs());
+        retryAfter = SystemClock.uptimeMillis() + delay;
+        Log.w(TAG, "Recovering interrupted playback at " + retryAt + " ms", error);
+        refresh();
+    }
+
+    private void checkPlayback() {
+        if (video == null || loading || failed || suspended || !player.getPlayWhenReady()) {
+            bufferingSince = 0;
+            readySince = 0;
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        int state = player.getPlaybackState();
+        if (retryAfter != 0 && retryForStall && state == Player.STATE_READY) {
+            retryAfter = 0;
+        }
+        if (retryAfter != 0) {
+            if (now < retryAfter) return;
+            recoveryAttempts++;
+            try {
+                ServiceManager service = YouTubeServiceManager.instance();
+                if (reloadToken != null) service.reloadPlayerResponse(video.videoId, reloadToken);
+                else service.invalidateFormatCache();
+                load(index, retryAt, true);
+            } catch (RuntimeException | LinkageError error) {
+                retryAfter = 0;
+                loadFailed(error);
+            }
+            return;
+        }
+        if (state == Player.STATE_READY) {
+            lastPosition = Math.max(0, engine.getPositionMs());
+            bufferingSince = 0;
+            if (readySince == 0) {
+                readySince = now;
+                readyPosition = lastPosition;
+            } else if (now - readySince >= 30_000 && lastPosition - readyPosition >= 5_000) {
+                recoveryAttempts = 0;
+            }
+            return;
+        }
+        readySince = 0;
+        if (state != Player.STATE_BUFFERING) {
+            bufferingSince = 0;
+            return;
+        }
+        if (bufferingSince == 0) bufferingSince = now;
+        Throwable streamError = engine.getUnthrownError();
+        if (streamError instanceof SabrReloadPlayerError || streamError instanceof SabrBackoffError
+                || now - bufferingSince >= BUFFERING_TIMEOUT_MS) {
+            recover(streamError, false);
+        }
     }
 
     private void fail(String message) {
-        retryAt = Math.max(retryAt, engine.getPositionMs());
+        retryAt = Math.max(lastPosition, engine.getPositionMs());
+        retryAfter = 0;
+        reloadToken = null;
         loading = false;
         failed = true;
         if (menu != null) menu.dismiss();
@@ -304,7 +447,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void toggle() {
-        if (loading || failed) return;
+        if (failed) return;
         if (player.getPlaybackState() == Player.STATE_ENDED) {
             player.seekTo(0);
             player.setPlayWhenReady(true);
@@ -315,8 +458,15 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void refresh() {
-        if (!fullscreen || released || queue == null) return;
+        if (released || queue == null) return;
         int state = player.getPlaybackState();
+        boolean reconnecting = retryAfter != 0 || (loading && recoveryAttempts > 0);
+        if (!fullscreen) {
+            previewStatus.setVisibility(failed || reconnecting ? VISIBLE : GONE);
+            if (failed || reconnecting) previewStatus.setText(failed ? status.getText() : "Reconnecting…");
+            return;
+        }
+        previewStatus.setVisibility(GONE);
         boolean playing = player.getPlayWhenReady() && state != Player.STATE_ENDED;
         long duration = engine.getDurationMs();
         long elapsed = engine.getPositionMs();
@@ -326,8 +476,8 @@ final class DemandPlayer extends FrameLayout {
         previous.setVisibility(index > 0 ? VISIBLE : GONE);
         next.setVisibility(index + 1 < queue.size() ? VISIBLE : GONE);
         retry.setVisibility(failed ? VISIBLE : GONE);
-        status.setVisibility(failed || loading || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-        if (!failed) status.setText(loading ? "Loading video…" : "Buffering…");
+        status.setVisibility(failed || loading || reconnecting || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
+        if (!failed) status.setText(reconnecting ? "Reconnecting…" : loading ? "Loading video…" : "Buffering…");
         if (!playing && !hiddenByBack && controls.getVisibility() != VISIBLE) showControls();
         if (playing && state == Player.STATE_READY && menu == null
                 && SystemClock.uptimeMillis() - interactionAt >= 4500) hideControls();
@@ -451,11 +601,13 @@ final class DemandPlayer extends FrameLayout {
     }
 
     void suspend() {
+        suspended = true;
         resumePlaying = player.getPlayWhenReady();
         player.setPlayWhenReady(false);
     }
 
     void resume() {
+        suspended = false;
         if (resumePlaying && !failed) player.setPlayWhenReady(true);
     }
 
