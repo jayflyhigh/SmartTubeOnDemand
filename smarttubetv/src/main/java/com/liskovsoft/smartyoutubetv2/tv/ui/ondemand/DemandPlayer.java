@@ -46,6 +46,14 @@ import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 final class DemandPlayer extends FrameLayout {
     private static final String TAG = "DemandPlayer";
     private static final int MAX_RECOVERY_ATTEMPTS = 4;
+    interface NextPage {
+        boolean request(List<Video> queue);
+    }
+
+    private final NextPage nextPage;
+    private final TextView autoplayButton;
+    private boolean autoplay;
+    private boolean awaitingNext;
     private final Activity activity;
     private final PlayerView picture;
     private final LinearLayout controls;
@@ -98,9 +106,11 @@ final class DemandPlayer extends FrameLayout {
         }
     };
 
-    DemandPlayer(Activity activity) {
+    DemandPlayer(Activity activity, NextPage nextPage) {
         super(activity);
         this.activity = activity;
+        this.nextPage = nextPage;
+        autoplay = activity.getSharedPreferences("on_demand", Activity.MODE_PRIVATE).getBoolean("autoplay", false);
         setBackgroundColor(Color.BLACK);
         setFocusable(true);
         picture = new PlayerView(activity);
@@ -173,6 +183,7 @@ final class DemandPlayer extends FrameLayout {
         button(settings, "Captions", () -> tracks(true));
         button(settings, "Speed", this::speed);
         button(settings, "Quality", () -> tracks(false));
+        autoplayButton = button(settings, autoplay ? "Autoplay On" : "Autoplay Off", this::toggleAutoplay);
         retry = button(settings, "Retry", this::retryManually);
         retry.setVisibility(GONE);
 
@@ -219,10 +230,54 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void finishVideo() {
+        if (playbackEnded || released) return;
         playbackEnded = true;
         player.setPlayWhenReady(false);
         recovery.onFinish();
+        if (autoplay) {
+            int generation = loadGeneration;
+            post(() -> {
+                if (!released && playbackEnded && loadGeneration == generation && autoplay) playNextAutomatically();
+            });
+        }
         if (fullscreen) showControls();
+    }
+
+    private void toggleAutoplay() {
+        autoplay = !autoplay;
+        activity.getSharedPreferences("on_demand", Activity.MODE_PRIVATE).edit().putBoolean("autoplay", autoplay).apply();
+        autoplayButton.setText(autoplay ? "Autoplay On" : "Autoplay Off");
+        if (!autoplay) awaitingNext = false;
+        else if (playbackEnded) playNextAutomatically();
+    }
+
+    private void playNextAutomatically() {
+        if (queue == null || suspended || awaitingNext) return;
+        if (index + 1 < queue.size()) {
+            step(1);
+        } else {
+            awaitingNext = nextPage.request(queue);
+            refresh();
+        }
+    }
+
+    boolean isWaitingForNext(List<Video> list) {
+        return queue == list && awaitingNext && index + 1 >= queue.size();
+    }
+
+    void onQueueUpdated(List<Video> list, boolean exhausted) {
+        if (list != queue || !awaitingNext) return;
+        if (autoplay && !suspended && index + 1 < queue.size()) {
+            awaitingNext = false;
+            step(1);
+        } else if (exhausted) {
+            awaitingNext = false;
+            refresh();
+        }
+    }
+
+    boolean hasQueueItem(List<Video> list, int position) {
+        return queue == list && index == position;
     }
 
     private TextView button(LinearLayout row, String label, Runnable action) {
@@ -231,10 +286,6 @@ final class DemandPlayer extends FrameLayout {
         params.setMargins(dp(activity, 2), 0, dp(activity, 2), 0);
         row.addView(button, params);
         return button;
-    }
-
-    String videoId() {
-        return video == null ? null : video.videoId;
     }
 
     void open(List<Video> videos, int start) {
@@ -300,6 +351,7 @@ final class DemandPlayer extends FrameLayout {
         failed = false;
         boolean shouldPlay = !suspended && (!recovering || player.getPlayWhenReady());
         playbackEnded = false;
+        awaitingNext = false;
         playbackError = null;
         recovery.onEngineReleased();
         if (!recovering) recovery.onNewVideo(video);
@@ -443,6 +495,7 @@ final class DemandPlayer extends FrameLayout {
         if (failed) return;
         if (playbackEnded || player.getPlaybackState() == Player.STATE_ENDED) {
             playbackEnded = false;
+            awaitingNext = false;
             player.seekTo(0);
             player.setPlayWhenReady(true);
         } else {
@@ -456,8 +509,9 @@ final class DemandPlayer extends FrameLayout {
         int state = player.getPlaybackState();
         boolean reconnecting = retryAfter != 0 || (loading && recoveryAttempts > 0);
         if (!fullscreen) {
-            previewStatus.setVisibility(failed || reconnecting ? VISIBLE : GONE);
-            if (failed || reconnecting) previewStatus.setText(failed ? status.getText() : "Reconnecting…");
+            previewStatus.setVisibility(failed || reconnecting || awaitingNext ? VISIBLE : GONE);
+            if (failed || reconnecting || awaitingNext) previewStatus.setText(
+                    failed ? status.getText() : awaitingNext ? "Loading next video…" : "Reconnecting…");
             return;
         }
         previewStatus.setVisibility(GONE);
@@ -470,8 +524,9 @@ final class DemandPlayer extends FrameLayout {
         previous.setVisibility(index > 0 ? VISIBLE : GONE);
         next.setVisibility(index + 1 < queue.size() ? VISIBLE : GONE);
         retry.setVisibility(failed ? VISIBLE : GONE);
-        status.setVisibility(failed || loading || reconnecting || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-        if (!failed) status.setText(reconnecting ? "Reconnecting…" : loading ? "Loading video…" : "Buffering…");
+        status.setVisibility(failed || loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
+        if (!failed) status.setText(awaitingNext ? "Loading next video…" : reconnecting ? "Reconnecting…"
+                : loading ? "Loading video…" : "Buffering…");
         if (!playing && !hiddenByBack && controls.getVisibility() != VISIBLE) showControls();
         if (playing && state == Player.STATE_READY && menu == null
                 && SystemClock.uptimeMillis() - interactionAt >= 4500) hideControls();
@@ -538,8 +593,8 @@ final class DemandPlayer extends FrameLayout {
                     if (fullscreen) showControls();
                     if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) toggle();
                     else if (key == KeyEvent.KEYCODE_MEDIA_PLAY && !loading && !failed) {
-                        if (player.getPlaybackState() == Player.STATE_ENDED) player.seekTo(0);
-                        player.setPlayWhenReady(true);
+                        if (playbackEnded || player.getPlaybackState() == Player.STATE_ENDED) toggle();
+                        else player.setPlayWhenReady(true);
                     } else if (key == KeyEvent.KEYCODE_MEDIA_PAUSE) player.setPlayWhenReady(false);
                     else if (key == KeyEvent.KEYCODE_MEDIA_REWIND) seek(-10_000);
                     else if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) seek(10_000);
@@ -611,6 +666,7 @@ final class DemandPlayer extends FrameLayout {
     void resume() {
         suspended = false;
         if (resumePlaying && !failed) player.setPlayWhenReady(true);
+        else if (awaitingNext && queue != null) onQueueUpdated(queue, false);
     }
 
     void release() {
