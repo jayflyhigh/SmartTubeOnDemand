@@ -74,11 +74,11 @@
         </provider>
 
         <activity android:name="com.liskovsoft.leanbackassistant.search.SearchableActivity"
-            tools:node="remove"/>
+            tools:node="remove" tools:ignore="MissingClass"/>
         <activity android:name="com.liskovsoft.smartyoutubetv2.common.misc.BackupReceiverActivity"
             tools:node="remove"/>
         <receiver android:name="com.liskovsoft.leanbackassistant.channels.UpdateChannelsReceiver"
-            tools:node="remove"/>
+            tools:node="remove" tools:ignore="MissingClass"/>
 
         <activity
             android:name=".ui.ondemand.OnDemandActivity"
