@@ -441,6 +441,15 @@ final class DemandPlayer extends FrameLayout {
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe(format -> {
                         try {
+                            if (ambient) {
+                                long measured = format.getMediaDurationMs();
+                                long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
+                                if (format.isLive() || duration <= 0 || duration >= 60_000) {
+                                    loading = false;
+                                    finishVideo();
+                                    return;
+                                }
+                            }
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();

@@ -18,6 +18,10 @@ final class WelcomeOverlay extends FrameLayout {
     private final LinearLayout logo;
     private final int inset;
     private boolean started;
+    private boolean pinned;
+    private Runnable onReady;
+    private final Runnable slide = this::slideLogo;
+    private final Runnable finish = this::pinLogo;
 
     WelcomeOverlay(Context context) {
         super(context);
@@ -54,8 +58,8 @@ final class WelcomeOverlay extends FrameLayout {
         logo.setAlpha(0f);
         logo.setScaleX(0.85f);
         logo.setScaleY(0.85f);
-        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(400)
-                .withEndAction(() -> postDelayed(this::slideLogo, 850)).start();
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(400).start();
+        postDelayed(slide, 1_250);
     }
 
     private void slideLogo() {
@@ -68,10 +72,18 @@ final class WelcomeOverlay extends FrameLayout {
         logo.animate().translationX(getWidth() - inset - logo.getRight())
                 .translationY(getHeight() - inset - logo.getBottom()).scaleX(0.58f).scaleY(0.58f)
                 .setDuration(700).setInterpolator(new DecelerateInterpolator())
-                .withEndAction(this::pinLogo).start();
+                .withEndAction(finish).start();
+        postDelayed(finish, 850);
     }
 
     private void pinLogo() {
+        if (pinned || !isAttachedToWindow()) return;
+        pinned = true;
+        removeCallbacks(finish);
+        logo.animate().cancel();
+        logo.setAlpha(1f);
+        logo.setScaleX(0.58f);
+        logo.setScaleY(0.58f);
         LayoutParams pinned = new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         pinned.setMarginEnd(inset);
         pinned.bottomMargin = inset;
@@ -83,8 +95,6 @@ final class WelcomeOverlay extends FrameLayout {
         if (onReady != null) onReady.run();
     }
 
-    private Runnable onReady;
-
     void whenReady(Runnable callback) {
         onReady = callback;
     }
@@ -94,6 +104,8 @@ final class WelcomeOverlay extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        removeCallbacks(slide);
+        removeCallbacks(finish);
         logo.animate().cancel();
         greeting.animate().cancel();
         backdrop.animate().cancel();

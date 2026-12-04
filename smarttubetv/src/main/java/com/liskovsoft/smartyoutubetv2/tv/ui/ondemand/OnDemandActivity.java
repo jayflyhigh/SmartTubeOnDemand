@@ -150,16 +150,13 @@ public final class OnDemandActivity extends Activity {
         buildBrowser();
         showHome(null);
         updateProfile();
-        welcomeEnabled = state == null || state.getBoolean("welcomeEnabled", true);
-        if (welcomeEnabled) {
-            welcomeOverlay = new WelcomeOverlay(this);
-            welcomeOverlay.whenReady(() -> {
-                welcomeReady = true;
-                ensureWelcomePlaying();
-            });
-            screen.addView(welcomeOverlay, new FrameLayout.LayoutParams(0, 0));
-            positionDock();
-        }
+        welcomeEnabled = true;
+        welcomeOverlay = new WelcomeOverlay(this);
+        welcomeOverlay.whenReady(() -> {
+            welcomeReady = true;
+            ensureWelcomePlaying();
+        });
+        preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
         if (state != null && state.getString("query") != null) {
             filters.duration = state.getInt("duration");
             filters.date = state.getInt("date");
@@ -924,7 +921,8 @@ public final class OnDemandActivity extends Activity {
                     if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
                     Video video = Video.from(item);
                     long duration = SearchFilters.durationOf(video);
-                    if (!shortOnly || (duration > 0 && duration < 60_000)) candidates.add(video);
+                    // Shorts search cards can omit duration. The player checks their stream metadata before opening.
+                    if (!shortOnly || duration < 60_000) candidates.add(video);
                 }
             }
             return candidates;
@@ -947,9 +945,7 @@ public final class OnDemandActivity extends Activity {
                     loadWelcomePage();
                     return welcomeEnabled;
                 });
-                screen.addView(welcomePlayer, new FrameLayout.LayoutParams(0, 0));
-                welcomeOverlay.bringToFront();
-                positionDock();
+                preview.addView(welcomePlayer, 0, new FrameLayout.LayoutParams(-1, -1));
                 welcomePlayer.openAmbient(welcomeQueue);
             } catch (RuntimeException | LinkageError error) {
                 Log.w(TAG, "Could not start welcome preview", error);
@@ -963,7 +959,7 @@ public final class OnDemandActivity extends Activity {
     private void loadWelcomePage() {
         if (!welcomeEnabled || !active || (welcomeRequest != null && !welcomeRequest.isDisposed())) return;
         boolean[] delivered = {false};
-        welcomeRequest = discoveryBatch(true, recentVideos(welcomeQueue)).subscribe(candidates -> {
+        welcomeRequest = Observable.defer(() -> discoveryBatch(true, recentVideos(welcomeQueue))).subscribe(candidates -> {
             if (!welcomeEnabled) return;
             delivered[0] = true;
             welcomeQueue.addAll(candidates.subList(0, Math.min(8, candidates.size())));
@@ -986,7 +982,7 @@ public final class OnDemandActivity extends Activity {
     private void releaseWelcomePlayer() {
         if (welcomePlayer != null) {
             welcomePlayer.release();
-            screen.removeView(welcomePlayer);
+            preview.removeView(welcomePlayer);
             welcomePlayer = null;
         }
     }
@@ -999,7 +995,7 @@ public final class OnDemandActivity extends Activity {
         releaseWelcomePlayer();
         welcomeQueue.clear();
         if (welcomeOverlay != null) {
-            screen.removeView(welcomeOverlay);
+            preview.removeView(welcomeOverlay);
             welcomeOverlay = null;
         }
     }
@@ -1258,22 +1254,17 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void positionDock() {
-        if (fullscreen || preview.getWidth() == 0 || (player == null && welcomeOverlay == null)) return;
+        if (fullscreen || preview.getWidth() == 0 || player == null) return;
         Rect frame = new Rect(preview.getPaddingLeft(), preview.getPaddingTop(),
                 preview.getWidth() - preview.getPaddingRight(), preview.getHeight() - preview.getPaddingBottom());
         screen.offsetDescendantRectToMyCoords(preview, frame);
-        placeInPreview(player, frame);
-        placeInPreview(welcomePlayer, frame);
-        placeInPreview(welcomeOverlay, frame);
-    }
+        // Foreground playback keeps its surface when switching between fullscreen and docked.
 
-    private void placeInPreview(View view, Rect frame) {
-        if (view == null) return;
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(frame.width(), frame.height(),
                 Gravity.TOP | Gravity.LEFT);
         dock.leftMargin = frame.left;
         dock.topMargin = frame.top;
-        view.setLayoutParams(dock);
+        player.setLayoutParams(dock);
     }
 
     private void stopPlayer() {
@@ -1327,7 +1318,7 @@ public final class OnDemandActivity extends Activity {
             if (previous == Section.CHANNELS) homeChannels.requestFocus();
             if (previous == Section.PLAYLISTS) homePlaylists.requestFocus();
         } else {
-            super.onBackPressed();
+            finish();
         }
     }
 
@@ -1338,6 +1329,8 @@ public final class OnDemandActivity extends Activity {
         if (welcomePlayer != null) {
             welcomePlayer.resume();
             if (welcomePlayer.isWaitingForNext(welcomeQueue)) loadWelcomePage();
+        } else if (welcomeQueue.isEmpty()) {
+            loadWelcomePage();
         } else {
             ensureWelcomePlaying();
         }
@@ -1352,7 +1345,6 @@ public final class OnDemandActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putBoolean("welcomeEnabled", welcomeEnabled);
         state.putString("query", section == Section.SEARCH ? query : null);
         state.putString("origin", origin);
         state.putInt("row", focusIndex);
