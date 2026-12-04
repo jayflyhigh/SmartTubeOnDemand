@@ -249,7 +249,6 @@ final class DemandPlayer extends FrameLayout {
         engine.setTrackSelector(selector);
         player = initializer.createPlayer(activity, new CustomOverridesRenderersFactory(activity), selector);
         engine.setPlayer(player);
-        if (ambient) player.setVolume(0f);
         picture.setPlayer(player);
     }
 
@@ -330,7 +329,6 @@ final class DemandPlayer extends FrameLayout {
 
     void openAmbient(List<Video> videos) {
         ambient = true;
-        player.setVolume(0f);
         setFullscreen(false);
         open(videos, 0, true);
     }

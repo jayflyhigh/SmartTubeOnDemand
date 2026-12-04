@@ -536,11 +536,24 @@ public final class OnDemandActivity extends Activity {
     private void beginSignIn() {
         Dialog dialog = dialog(this);
         LinearLayout panel = dialogPanel(this, "Sign in to YouTube");
+        LinearLayout signInDetails = new LinearLayout(this);
+        signInDetails.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView qr = new ImageView(this);
+        qr.setContentDescription("Scan to sign in to YouTube");
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qr.setVisibility(View.GONE);
+        LinearLayout.LayoutParams qrSize = new LinearLayout.LayoutParams(dp(this, 158), dp(this, 158));
+        qrSize.setMarginEnd(dp(this, 14));
+        signInDetails.addView(qr, qrSize);
+
+        LinearLayout signInCopy = column(this);
         TextView instructions = text(this, "Requesting a sign-in code…", 18, WHITE);
         TextView code = text(this, "", 32, YELLOW);
         code.setGravity(Gravity.CENTER);
-        panel.addView(instructions);
-        panel.addView(code);
+        signInCopy.addView(instructions);
+        signInCopy.addView(code);
+        signInDetails.addView(signInCopy, new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(signInDetails, new LinearLayout.LayoutParams(-1, -2));
         TextView cancel = action(this, "Cancel", dialog::dismiss);
         panel.addView(cancel);
         showDialog(dialog, panel);
@@ -556,15 +569,21 @@ public final class OnDemandActivity extends Activity {
                 .timeout(10, TimeUnit.MINUTES)
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(value -> {
-                    instructions.setText("On your phone or computer, open yt.be/activate and enter this code.");
+                    boolean hasQr = SignInQr.show(qr, value);
+                    qr.setVisibility(hasQr ? View.VISIBLE : View.GONE);
+                    instructions.setText(hasQr
+                            ? "Scan with your phone to sign in, or enter this code at yt.be/activate."
+                            : "On your phone or computer, open yt.be/activate and enter this code.");
                     code.setText(value);
                 }, error -> {
                     Log.w(TAG, "YouTube device sign-in failed");
+                    qr.setVisibility(View.GONE);
                     code.setText("");
                     instructions.setText("Couldn’t sign in. Close this screen and try again.");
                     cancel.setText("Close");
                 }, () -> {
                     if (!accountService().isSigned()) {
+                        qr.setVisibility(View.GONE);
                         code.setText("");
                         instructions.setText("No YouTube account was selected.");
                         cancel.setText("Close");
@@ -1325,6 +1344,7 @@ public final class OnDemandActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         active = true;
+        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(true);
         if (player != null) player.resume();
         if (welcomePlayer != null) {
             welcomePlayer.resume();
@@ -1338,6 +1358,7 @@ public final class OnDemandActivity extends Activity {
 
     @Override protected void onStop() {
         active = false;
+        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(false);
         screen.removeCallbacks(retryWelcome);
         if (welcomePlayer != null) welcomePlayer.suspend();
         if (player != null) player.suspend();

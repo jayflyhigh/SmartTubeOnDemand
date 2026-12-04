@@ -3,6 +3,7 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.ondemand;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -10,9 +11,15 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.liskovsoft.smartyoutubetv2.tv.R;
+
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
 final class WelcomeOverlay extends FrameLayout {
+    private static final long SLIDE_START_MS = 5_500;
+    private static final long SLIDE_DURATION_MS = 950;
+    private MediaPlayer sound;
+    private boolean audioEnabled = true;
     private final View backdrop;
     private final TextView greeting;
     private final LinearLayout logo;
@@ -58,22 +65,24 @@ final class WelcomeOverlay extends FrameLayout {
         logo.setAlpha(0f);
         logo.setScaleX(0.85f);
         logo.setScaleY(0.85f);
-        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(400).start();
-        postDelayed(slide, 1_250);
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(680).start();
+        playSound(R.raw.ondemand_welcome);
+        postDelayed(slide, SLIDE_START_MS);
     }
 
     private void slideLogo() {
         if (!isAttachedToWindow()) return;
+        playSound(R.raw.ondemand_logo_slide);
         // Scale towards the bottom-right pivot, then move the pivot into the corner.
         logo.setPivotX(logo.getWidth());
         logo.setPivotY(logo.getHeight());
         greeting.animate().alpha(0f).setDuration(350).start();
-        backdrop.animate().alpha(0f).setDuration(700).start();
+        backdrop.animate().alpha(0f).setDuration(SLIDE_DURATION_MS).start();
         logo.animate().translationX(getWidth() - inset - logo.getRight())
                 .translationY(getHeight() - inset - logo.getBottom()).scaleX(0.58f).scaleY(0.58f)
-                .setDuration(700).setInterpolator(new DecelerateInterpolator())
+                .setDuration(SLIDE_DURATION_MS).setInterpolator(new DecelerateInterpolator())
                 .withEndAction(finish).start();
-        postDelayed(finish, 850);
+        postDelayed(finish, SLIDE_DURATION_MS + 150);
     }
 
     private void pinLogo() {
@@ -95,6 +104,33 @@ final class WelcomeOverlay extends FrameLayout {
         if (onReady != null) onReady.run();
     }
 
+    void setAudioEnabled(boolean enabled) {
+        audioEnabled = enabled;
+        if (!enabled) releaseSound();
+    }
+
+    private void playSound(int resource) {
+        releaseSound();
+        if (!audioEnabled || !isShown()) return;
+        try {
+            sound = MediaPlayer.create(getContext(), resource);
+            if (sound != null) {
+                sound.setOnCompletionListener(complete -> {
+                    if (complete == sound) releaseSound();
+                });
+                sound.start();
+            }
+        } catch (RuntimeException failure) {
+            releaseSound();
+        }
+    }
+
+    private void releaseSound() {
+        if (sound == null) return;
+        sound.release();
+        sound = null;
+    }
+
     void whenReady(Runnable callback) {
         onReady = callback;
     }
@@ -104,6 +140,7 @@ final class WelcomeOverlay extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        releaseSound();
         removeCallbacks(slide);
         removeCallbacks(finish);
         logo.animate().cancel();
