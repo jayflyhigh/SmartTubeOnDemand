@@ -29,9 +29,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.Playbac
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
-import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
-import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.TrackSelectorManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
@@ -48,8 +46,6 @@ import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 final class DemandPlayer extends FrameLayout {
     private static final String TAG = "DemandPlayer";
     private static final int MAX_RECOVERY_ATTEMPTS = 4;
-    private static final FormatItem AUTO_1080P60 = ExoFormatItem.from(FormatItem.TYPE_VIDEO,
-            TrackSelectorManager.RENDERER_INDEX_VIDEO, null, null, 1920, 1080, 60, null, false, -1, false);
     private final Activity activity;
     private final PlayerView picture;
     private final LinearLayout controls;
@@ -272,7 +268,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void autoQuality() {
-        engine.selectFormat(AUTO_1080P60);
+        engine.selectFormat(FormatItem.VIDEO_FHD_AVC_60);
         selector.setParameters(selector.buildUponParameters()
                 .setMaxVideoSize(1920, 1080)
                 .setMaxVideoFrameRate(60)

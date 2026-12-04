@@ -971,11 +971,8 @@ public class Utils {
             Intent intent = new Intent(context, Class.forName(BOOTSTRAP_ACTIVITY_CLASS_NAME));
             intent.putExtra(IntentExtractor.RESTART_INTENT, true);
             // Some variants replace the stock launcher with their own activity.
-            if (intent.resolveActivity(context.getPackageManager()) == null) {
-                intent = context.getPackageManager().getLeanbackLaunchIntentForPackage(context.getPackageName());
-                if (intent == null) {
-                    intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-                }
+            if (context.getPackageManager().resolveActivity(intent, 0) == null) {
+                intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
                 if (intent == null) {
                     return;
                 }
