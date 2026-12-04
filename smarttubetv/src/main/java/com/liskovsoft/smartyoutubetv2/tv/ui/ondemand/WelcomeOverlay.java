@@ -31,7 +31,7 @@ final class WelcomeOverlay extends FrameLayout {
         greeting = text(context, "WELCOME TO", 14, YELLOW);
         greeting.setLetterSpacing(0.22f);
         LayoutParams greetingPlacement = centered();
-        greetingPlacement.bottomMargin = dp(context, 88);
+        greetingPlacement.bottomMargin = dp(context, 43);
         addView(greeting, greetingPlacement);
 
         logo = column(context);

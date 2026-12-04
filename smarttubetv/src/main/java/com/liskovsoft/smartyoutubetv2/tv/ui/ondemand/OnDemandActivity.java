@@ -912,7 +912,7 @@ public final class OnDemandActivity extends Activity {
     private Observable<List<Video>> randomCandidates(ContentService service, String topic, boolean shortOnly,
                                                     Set<String> excluded) {
         int options = SearchOptions.TYPE_VIDEO | (shortOnly ? SearchOptions.DURATION_UNDER_4 : 0);
-        return service.getSearchObserve(topic, options).map(groups -> {
+        return service.getSearchObserve(shortOnly ? topic + " shorts" : topic, options).map(groups -> {
             List<Video> candidates = new ArrayList<>();
             Set<String> ids = new HashSet<>(excluded);
             for (MediaGroup group : groups) {
