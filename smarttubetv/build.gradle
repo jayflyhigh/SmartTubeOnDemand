@@ -55,7 +55,7 @@ android {
     defaultConfig {
         // values linked with applicationId: searchable.searchSuggestAuthority, searchable.searchSuggestIntentData, VideoContract.CONTENT_AUTHORITY
         applicationId "app.smarttube"
-        minSdkVersion project.properties.minSdkVersion
+        minSdkVersion 21
         targetSdkVersion project.properties.targetSdkVersion
         versionCode 2477
         versionName "32.87"
