@@ -77,10 +77,20 @@ public final class OnDemandActivity extends Activity {
     private Disposable welcomeRequest;
     private WelcomeOverlay welcomeOverlay;
     private DemandPlayer welcomePlayer;
+    private String lastWelcomeFallback;
     private boolean welcomeReady;
     private boolean welcomeEnabled;
     private boolean active;
-    private final Runnable retryWelcome = this::loadWelcomePage;
+    private final Runnable retryWelcome = () -> {
+        if (!welcomeEnabled || !active) return;
+        appendWelcomeFallback();
+        if (welcomePlayer == null) ensureWelcomePlaying();
+        else {
+            welcomePlayer.trimHistory(welcomeQueue);
+            welcomePlayer.onQueueUpdated(welcomeQueue, false);
+        }
+        loadWelcomePage();
+    };
     private boolean choosingRandom;
 
     private enum Section { HOME, RANDOM, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
@@ -1017,6 +1027,7 @@ public final class OnDemandActivity extends Activity {
         welcomeOverlay = new WelcomeOverlay(this, animate);
         welcomeOverlay.whenReady(() -> {
             welcomeReady = true;
+            if (welcomeQueue.isEmpty()) appendWelcomeFallback();
             ensureWelcomePlaying();
         });
         preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
@@ -1058,8 +1069,10 @@ public final class OnDemandActivity extends Activity {
             delivered[0] = true;
             welcomeQueue.addAll(candidates.subList(0, Math.min(8, candidates.size())));
             if (welcomePlayer == null) {
+                welcomeQueue.add(0, welcomeFallback());
                 ensureWelcomePlaying();
             } else {
+                if (!welcomePlayer.consumeAmbientPlayback()) appendWelcomeFallback();
                 welcomePlayer.trimHistory(welcomeQueue);
                 welcomePlayer.onQueueUpdated(welcomeQueue, false);
             }
@@ -1071,6 +1084,15 @@ public final class OnDemandActivity extends Activity {
     private void scheduleWelcomeRetry() {
         screen.removeCallbacks(retryWelcome);
         if (welcomeEnabled && active) screen.postDelayed(retryWelcome, 3_000);
+    }
+
+    private Video welcomeFallback() {
+        lastWelcomeFallback = DiscoveryAudio.nextHomeFallback(lastWelcomeFallback);
+        return Video.from(lastWelcomeFallback);
+    }
+
+    private void appendWelcomeFallback() {
+        welcomeQueue.add(welcomeFallback());
     }
 
     private void releaseWelcomePlayer() {

@@ -57,6 +57,7 @@ final class DemandPlayer extends FrameLayout {
     private boolean autoplay = true;
     private boolean endless;
     private boolean ambient;
+    private boolean ambientPlayed;
     private boolean verifiedAudio;
     private boolean allowUntaggedAudio;
     private boolean manualAdvance;
@@ -255,6 +256,7 @@ final class DemandPlayer extends FrameLayout {
                 verifiedAudio = DiscoveryAudio.isEnglish(language)
                         || (allowUntaggedAudio && DiscoveryAudio.isUntagged(language));
                 player.setVolume(verifiedAudio ? 1f : 0f);
+                if (ambient && verifiedAudio) ambientPlayed = true;
             }
         });
         engine.setTrackSelector(selector);
@@ -342,6 +344,12 @@ final class DemandPlayer extends FrameLayout {
         ambient = true;
         setFullscreen(false);
         open(videos, 0, true);
+    }
+
+    boolean consumeAmbientPlayback() {
+        boolean played = ambientPlayed;
+        ambientPlayed = false;
+        return played;
     }
 
     void trimHistory(List<Video> list) {
@@ -456,6 +464,7 @@ final class DemandPlayer extends FrameLayout {
                             if (ambient) {
                                 long measured = format.getMediaDurationMs();
                                 long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
+                                if (duration <= 0 && DiscoveryAudio.isHomeFallback(video.videoId)) duration = 30_000;
                                 if (format.isLive() || duration <= 0 || duration >= 60_000) {
                                     loading = false;
                                     finishVideo();
@@ -464,14 +473,20 @@ final class DemandPlayer extends FrameLayout {
                             }
                             if (endless) {
                                 MediaFormat english = DiscoveryAudio.englishTrack(format.getAdaptiveFormats());
-                                allowUntaggedAudio = english == null && DiscoveryAudio.hasEnglishSpeechCaptions(format);
+                                allowUntaggedAudio = english == null && (DiscoveryAudio.hasEnglishSpeechCaptions(format)
+                                        || (ambient && DiscoveryAudio.isHomeFallback(video.videoId)));
                                 if (english == null && !allowUntaggedAudio) {
                                     skipUnverifiedVideo();
                                     return;
                                 }
                                 if (english != null) {
                                     String codec = english.getMimeType().startsWith("audio/webm") ? "opus" : "mp4a";
-                                    engine.selectFormat(ExoFormatItem.fromAudioSpecs(codec + "," + english.getLanguage()));
+                                    String language = english.getLanguage();
+                                    if (DiscoveryAudio.isUntagged(language)) {
+                                        language = english.getAudioTrackId().split("\\.", 2)[0];
+                                    }
+                                    engine.selectFormat(ExoFormatItem.fromAudioSpecs(codec + "," + language));
+                                    allowUntaggedAudio = ambient && DiscoveryAudio.isHomeFallback(video.videoId);
                                 }
                             }
                             video.sync(format);
