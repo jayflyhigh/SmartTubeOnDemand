@@ -161,7 +161,7 @@ public final class OnDemandActivity extends Activity {
     private LinearLayout rows;
     private TextView heading;
     private TextView status;
-    private TextView pageAction;
+    private TextView retryAction;
     private LinearLayout searchHeader;
     private TextView searchTerm;
     private ImageView filterButton;
@@ -300,17 +300,21 @@ public final class OnDemandActivity extends Activity {
         browser.addView(line, new LinearLayout.LayoutParams(-1, dp(this, 2)));
 
         int columnGap = dp(this, 14);
+        int resultsTop = dp(this, 8);
+        LinearLayout left = column(this);
+        LinearLayout right = column(this);
         LinearLayout columns = new LinearLayout(this) {
             @Override protected void onMeasure(int width, int height) {
                 int previewWidth = Math.max(0, MeasureSpec.getSize(width) - columnGap) / 2;
                 int centeredTop = (MeasureSpec.getSize(height) - previewWidth * 9 / 16) / 2;
                 int top = Math.max(columnGap, centeredTop);
-                if (getPaddingTop() != top) setPadding(0, top, 0, 0);
+                int leftTop = section == Section.HOME ? top : resultsTop;
+                if (left.getPaddingTop() != leftTop) left.setPadding(0, leftTop, 0, 0);
+                if (right.getPaddingTop() != top) right.setPadding(0, top, 0, 0);
                 super.onMeasure(width, height);
             }
         };
         browser.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout left = column(this);
         columns.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
         columns.addView(new View(this), new LinearLayout.LayoutParams(columnGap, 0));
         heading = text(this, "", 24, WHITE);
@@ -349,14 +353,13 @@ public final class OnDemandActivity extends Activity {
         left.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         rows = column(this);
         scroll.addView(rows);
-        pageAction = action(this, "Load more videos", this::loadMore);
-        pageAction.setVisibility(View.GONE);
-        left.addView(pageAction);
+        retryAction = action(this, "Retry", this::loadMore);
+        retryAction.setVisibility(View.GONE);
+        left.addView(retryAction);
         status = text(this, "", 16, MUTED);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         left.addView(status);
 
-        LinearLayout right = column(this);
         columns.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
         preview = new FrameLayout(this) {
             @Override protected void onMeasure(int width, int height) {
@@ -462,7 +465,7 @@ public final class OnDemandActivity extends Activity {
         collections.clear();
         heading.setText("Home");
         status.setText("");
-        pageAction.setVisibility(View.GONE);
+        retryAction.setVisibility(View.GONE);
         updateActions();
         clearRows();
         videoRows.clear();
@@ -483,7 +486,7 @@ public final class OnDemandActivity extends Activity {
         query = null;
         heading.setText("YouTube TV");
         status.setText("");
-        pageAction.setVisibility(View.GONE);
+        retryAction.setVisibility(View.GONE);
         updateActions();
         clearRows();
         scroll.scrollTo(0, 0);
@@ -1760,11 +1763,11 @@ public final class OnDemandActivity extends Activity {
         if (loading || section == Section.HOME || (!firstPage && pages.isEmpty())) return;
         loading = true;
         failed = false;
-        if (pageAction.hasFocus()) {
+        if (retryAction.hasFocus()) {
             if (!videoRows.isEmpty()) videoRows.get(Math.min(focusIndex, videoRows.size() - 1)).requestFocus();
             else firstSideAction().requestFocus();
         }
-        pageAction.setVisibility(View.GONE);
+        retryAction.setVisibility(View.GONE);
         status.setText(firstPage && section == Section.SEARCH ? "Searching YouTube…" : "Loading " + itemLabel() + "…");
         try {
             ContentService service = YouTubeServiceManager.instance().getContentService();
@@ -1840,9 +1843,8 @@ public final class OnDemandActivity extends Activity {
         failed = true;
         status.setText(error instanceof SortUnavailable ? "Old sorting is unavailable for this channel."
                 : "Couldn’t load " + itemLabel() + ". Try again.");
-        pageAction.setText("Retry");
-        pageAction.setVisibility(View.VISIBLE);
-        if (videoRows.isEmpty() && !fullscreen && browserDialog == null) pageAction.requestFocus();
+        retryAction.setVisibility(View.VISIBLE);
+        if (videoRows.isEmpty() && !fullscreen && browserDialog == null) retryAction.requestFocus();
         if (player != null) player.onQueueUpdated(videos, true);
     }
 
@@ -1855,9 +1857,10 @@ public final class OnDemandActivity extends Activity {
             if (!fullscreen && browserDialog == null && !preview.hasFocus()) selected.requestFocus();
         }
         loading = false;
-        if (more && (videoRows.isEmpty() || restoreIndex >= videoRows.size()
-                || (player != null && player.isWaitingForNext(videos))) && autoPageBudget > 0) {
-            autoPageBudget--;
+        boolean needsMore = restoreIndex >= videoRows.size()
+                || (player != null && player.isWaitingForNext(videos));
+        if (more && (videoRows.isEmpty() || (autoPageBudget > 0 && needsMore))) {
+            if (autoPageBudget > 0) autoPageBudget--;
             Section current = section;
             List<Video> list = videos;
             rows.post(() -> {
@@ -1866,9 +1869,7 @@ public final class OnDemandActivity extends Activity {
         } else if (player != null) {
             player.onQueueUpdated(videos, !more || autoPageBudget == 0);
         }
-        status.setText(videoRows.isEmpty() ? (more ? "No matches in the pages loaded." : "No " + itemLabel() + " found.") : "");
-        pageAction.setText("Load more " + itemLabel());
-        pageAction.setVisibility(more ? View.VISIBLE : View.GONE);
+        status.setText(videoRows.isEmpty() && !more ? "No " + itemLabel() + " found." : "");
     }
 
     private void addVideoRow(Video video, int index) {
@@ -2056,7 +2057,7 @@ public final class OnDemandActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (player != null && player.handleKey(event)) return true;
         if (!fullscreen && event.getAction() == KeyEvent.ACTION_DOWN) {
-            boolean fromRows = rows.hasFocus() || pageAction.hasFocus();
+            boolean fromRows = rows.hasFocus() || retryAction.hasFocus();
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && fromRows) {
                 if (preview.isEnabled()) return preview.requestFocus();
                 return firstSideAction().requestFocus();
@@ -2064,6 +2065,11 @@ public final class OnDemandActivity extends Activity {
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP && rows.hasFocus()
                     && rows.getChildCount() > 0 && rows.getChildAt(0).hasFocus()) {
                 return (section == Section.SEARCH ? searchTerm : profile).requestFocus();
+            }
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && !failed && !pages.isEmpty()
+                    && rows.getChildCount() > 0 && rows.getChildAt(rows.getChildCount() - 1).hasFocus()) {
+                if (!loading) loadMore();
+                return true;
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && searchHeader.hasFocus()) {
                 if (browserSelection != null) return browserSelection.requestFocus();
