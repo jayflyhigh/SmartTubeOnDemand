@@ -496,7 +496,7 @@ public final class OnDemandActivity extends Activity {
         List<String> stations = tvChannels();
         for (int number = 0; number < stations.size(); number++) {
             String term = stations.get(number);
-            View row = homeRow(tvChannelLabel(number, term), term, () -> playRandom(term));
+            View row = homeRow(tvChannelLabel(number, term), term, () -> openTvChannel(term));
             if (Objects.equals(term, selected)) target = row;
         }
         if (target == null) target = rows.getChildAt(0);
@@ -595,7 +595,7 @@ public final class OnDemandActivity extends Activity {
             });
             row.setOnClickListener(view -> {
                 picker.dismiss();
-                playRandom(station);
+                if (tvSource != null && !Objects.equals(station, tvSource.term)) playRandom(station);
             });
             if (station != null) row.setOnLongClickListener(view -> {
                 picker.dismiss();
@@ -1450,6 +1450,15 @@ public final class OnDemandActivity extends Activity {
         scroll.post(() -> {
             if (videos == restoredList) scroll.scrollTo(0, previous.offset);
         });
+    }
+
+    private void openTvChannel(String term) {
+        if (!fullscreen && player != null && tvSource != null && Objects.equals(term, tvSource.term)) {
+            cancelRandom();
+            expandPlayer();
+            return;
+        }
+        playRandom(term);
     }
 
     private void playRandom(String term) {
