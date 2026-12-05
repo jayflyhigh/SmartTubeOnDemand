@@ -49,6 +49,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
@@ -1923,11 +1924,20 @@ public final class OnDemandActivity extends Activity {
                             : video.videoId)) continue;
             int index = videos.size();
             videos.add(video);
-            addVideoRow(video, index);
+            if (section != Section.SEARCH) addVideoRow(video, index);
         }
     }
 
+    private void appendSearchPage() {
+        if (section != Section.SEARCH || videoRows.size() == videos.size()) return;
+        int first = videoRows.size();
+        Comparator<Video> ranking = filters.ranking();
+        if (ranking != null) Collections.sort(videos.subList(first, videos.size()), ranking);
+        for (int i = first; i < videos.size(); i++) addVideoRow(videos.get(i), i);
+    }
+
     private void searchFailed(Throwable error) {
+        appendSearchPage();
         Log.w(TAG, "Could not load " + itemLabel(), error);
         loading = false;
         failed = true;
@@ -1939,6 +1949,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void pageComplete() {
+        appendSearchPage();
         boolean more = !pages.isEmpty();
         if (restoreIndex >= 0 && !videoRows.isEmpty() && (restoreIndex < videoRows.size() || !more || autoPageBudget == 0)) {
             View selected = videoRows.get(Math.min(restoreIndex, videoRows.size() - 1));
