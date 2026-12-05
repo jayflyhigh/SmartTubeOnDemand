@@ -151,10 +151,9 @@ final class DemandPlayer extends FrameLayout {
         controls.setBackground(surface(activity, DARK, BORDER));
         int pad = dp(activity, 10);
         controls.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
-        int availableWidth = getResources().getDisplayMetrics().widthPixels - dp(activity, 48);
-        int cardWidth = Math.min(dp(activity, 520), availableWidth);
-        LayoutParams overlay = new LayoutParams(cardWidth, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        overlay.bottomMargin = dp(activity, 18);
+        LayoutParams overlay = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        int sideInset = dp(activity, 32);
+        overlay.setMargins(sideInset, 0, sideInset, dp(activity, 18));
         addView(controls, overlay);
 
         LinearLayout header = new LinearLayout(activity);
