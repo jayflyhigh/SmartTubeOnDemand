@@ -913,6 +913,9 @@ public final class OnDemandActivity extends Activity {
         request = source.subscribe(candidates -> {
             choosingRandom = false;
             status.setText("");
+            if (term == null && candidates.size() > 2) {
+                candidates.addAll(2, broadFallbackBatch(candidates.subList(0, 2)));
+            }
             lastRandomId = candidates.get(0).videoId;
             randomQueue = candidates;
             openVideo(candidates, 0);

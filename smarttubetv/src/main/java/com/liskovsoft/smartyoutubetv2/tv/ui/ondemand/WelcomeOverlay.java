@@ -4,6 +4,8 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -26,6 +28,9 @@ final class WelcomeOverlay extends FrameLayout {
     private final int inset;
     private final boolean animateIntro;
     private boolean started;
+    private boolean scoreStarted;
+    private boolean sliding;
+    private final Runnable playScore = this::startScore;
     private boolean pinned;
     private Runnable onReady;
     private final Runnable slide = this::slideLogo;
@@ -76,12 +81,13 @@ final class WelcomeOverlay extends FrameLayout {
         logo.setScaleX(0.85f);
         logo.setScaleY(0.85f);
         logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(680).start();
-        playSound(R.raw.ondemand_welcome);
+        post(playScore);
         postDelayed(slide, SLIDE_START_MS);
     }
 
     private void slideLogo() {
         if (!isAttachedToWindow()) return;
+        sliding = true;
         playSound(R.raw.ondemand_logo_slide);
         // Scale towards the bottom-right pivot, then move the pivot into the corner.
         logo.setPivotX(logo.getWidth());
@@ -117,22 +123,39 @@ final class WelcomeOverlay extends FrameLayout {
     void setAudioEnabled(boolean enabled) {
         audioEnabled = enabled;
         if (!enabled) releaseSound();
+        else startScore();
     }
 
-    private void playSound(int resource) {
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) startScore();
+    }
+
+    private void startScore() {
+        if (!animateIntro || !started || scoreStarted || sliding || pinned) return;
+        scoreStarted = playSound(R.raw.ondemand_welcome);
+    }
+
+    private boolean playSound(int resource) {
         releaseSound();
-        if (!audioEnabled || !isShown()) return;
+        if (!audioEnabled || !isAttachedToWindow() || getWindowVisibility() != VISIBLE) return false;
         try {
-            sound = MediaPlayer.create(getContext(), resource);
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build();
+            sound = MediaPlayer.create(getContext(), resource, attributes, AudioManager.AUDIO_SESSION_ID_GENERATE);
             if (sound != null) {
                 sound.setOnCompletionListener(complete -> {
                     if (complete == sound) releaseSound();
                 });
                 sound.start();
+                return true;
             }
         } catch (RuntimeException failure) {
             releaseSound();
         }
+        return false;
     }
 
     private void releaseSound() {
@@ -151,6 +174,7 @@ final class WelcomeOverlay extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         releaseSound();
+        removeCallbacks(playScore);
         removeCallbacks(slide);
         removeCallbacks(finish);
         logo.animate().cancel();
