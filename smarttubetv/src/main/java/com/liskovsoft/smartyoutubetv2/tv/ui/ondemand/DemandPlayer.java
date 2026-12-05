@@ -67,6 +67,7 @@ final class DemandPlayer extends FrameLayout {
     private final TextView autoplayButton;
     private boolean autoplay = true;
     private boolean endless;
+    private boolean freshRandomOnAdvance;
     private boolean ambient;
     private boolean manualAdvance;
     private boolean awaitingNext;
@@ -309,6 +310,7 @@ final class DemandPlayer extends FrameLayout {
 
     private void playNextAutomatically() {
         if (queue == null || suspended || awaitingNext) return;
+        discardRandomFuture();
         if (index + 1 < queue.size()) {
             startVideo(index + 1, 0, false);
         } else {
@@ -370,9 +372,10 @@ final class DemandPlayer extends FrameLayout {
         return button;
     }
 
-    void open(List<Video> videos, int start, boolean continuous) {
+    void open(List<Video> videos, int start, boolean continuous, boolean freshRandomOnAdvance) {
         queue = videos;
         endless = continuous;
+        this.freshRandomOnAdvance = freshRandomOnAdvance;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
         load(start, 0);
@@ -381,15 +384,7 @@ final class DemandPlayer extends FrameLayout {
     void openAmbient(List<Video> videos) {
         ambient = true;
         setFullscreen(false);
-        open(videos, 0, true);
-    }
-
-    String currentVideoId() {
-        return video == null ? null : video.videoId;
-    }
-
-    boolean hasPlayedCurrentVideo() {
-        return lastPosition > 0 || player.getPlaybackState() == Player.STATE_ENDED;
+        open(videos, 0, true, false);
     }
 
     void trimHistory(List<Video> list) {
@@ -631,9 +626,16 @@ final class DemandPlayer extends FrameLayout {
         if (fullscreen) retry.requestFocus();
     }
 
+    private void discardRandomFuture() {
+        if (freshRandomOnAdvance && index + 1 < queue.size()) {
+            queue.subList(index + 1, queue.size()).clear();
+        }
+    }
+
     private void step(int offset) {
-        int target = index + offset;
         if (queue == null) return;
+        if (offset > 0 && !awaitingNext) discardRandomFuture();
+        int target = index + offset;
         if (target >= 0 && target < queue.size()) {
             load(target, 0);
         } else if (endless && offset > 0 && !awaitingNext) {

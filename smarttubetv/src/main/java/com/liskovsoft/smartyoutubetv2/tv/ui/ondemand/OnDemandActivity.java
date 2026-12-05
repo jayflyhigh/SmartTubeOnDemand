@@ -39,12 +39,16 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.text.Collator;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
 import java.util.Set;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
@@ -58,20 +62,8 @@ import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 public final class OnDemandActivity extends Activity {
     private static final String TAG = "OnDemandActivity";
     private static final int PAGE_TIMEOUT_SECONDS = 25;
-    private static final String[] RANDOM_TOPICS = {
-            "woodworking project", "street food", "wildlife documentary", "space science",
-            "live music performance", "short film", "art tutorial", "train journey",
-            "retro technology", "sport highlights", "history documentary", "local travel vlog",
-            "animated short", "home gardening", "gameplay", "stand up comedy",
-            "car restoration", "architecture", "ocean exploration", "fashion design",
-            "home cooking", "science experiment", "dance performance", "maker project",
-            "photography", "weather", "local history", "museum collections", "board games",
-            "language lessons", "outdoor skills", "movie reviews", "camping", "book reviews",
-            "birdwatching", "spaceflight", "fashion history", "home repair", "computer science",
-            "fitness", "animation making of", "urban planning", "design interview", "theater",
-            "running tips", "geography", "magic tricks", "radio history", "astronomy",
-            "nature hike", "science news", "music theory", "travel history", "engineering",
-            "sports analysis", "pet care", "digital art", "ocean science", "bicycle repair"
+    private static final String[] TRAILER_SEARCHES = {
+            "official movie trailer", "new movie trailers", "classic movie trailer", "international movie trailer"
     };
     private final Random random = new Random();
     private final Set<String> recentDiscoveryIds = new LinkedHashSet<>();
@@ -482,12 +474,6 @@ public final class OnDemandActivity extends Activity {
 
     private void persistSaved() {
         preferences.edit().putString("searches", new JSONArray(saved).toString()).apply();
-        if (!welcomeEnabled) return;
-        if (welcomeRequest != null) welcomeRequest.dispose();
-        welcomeRequest = null;
-        releaseWelcomePlayer();
-        welcomeQueue.clear();
-        if (active) loadWelcomePage();
     }
 
     private void newSearch(String term, String source) {
@@ -953,7 +939,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private Observable<List<Video>> randomBatch(Set<String> excluded) {
-        if (randomTerm == null) return discoveryBatch(excluded);
+        if (randomTerm == null) return allVideosPick(excluded);
         ContentService service = YouTubeServiceManager.instance().getContentService();
         String term = randomTerm;
         if (!randomSearchStarted) {
@@ -985,40 +971,60 @@ public final class OnDemandActivity extends Activity {
             if (group == null) continue;
             String next = group.getNextPageKey();
             if (!TextUtils.isEmpty(next) && randomSearchKeys.add(next)) randomSearchPages.addLast(group);
-            collectCandidates(group, ids, candidates);
+            collectCandidates(group, ids, candidates, false);
         }
         if (candidates.isEmpty()) return nextSavedRandomPage(service, excluded, budget);
         Collections.shuffle(candidates, random);
         return Observable.just(candidates);
     }
 
-    private Observable<List<Video>> discoveryBatch(Set<String> excluded) {
-        List<String> topics = new ArrayList<>();
-        Collections.addAll(topics, RANDOM_TOPICS);
-        Collections.shuffle(topics, random);
-        return shuffledSearchBatch(topics.subList(0, 4), excluded);
+    private Observable<List<Video>> allVideosPick(Set<String> excluded) {
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        return onScreen(Observable.range(0, 3)
+                .concatMap(attempt -> randomCandidates(service, randomDateSearch(), excluded, false)
+                        .timeout(6, TimeUnit.SECONDS)
+                        .onErrorResumeNext(Observable.empty()))
+                .take(1)
+                .switchIfEmpty(Observable.defer(() -> randomFeedCandidates(service.getTrendingObserve(), excluded)
+                        .timeout(4, TimeUnit.SECONDS).onErrorResumeNext(Observable.empty())))
+                .switchIfEmpty(Observable.defer(() -> randomFeedCandidates(service.getHomeObserve(), excluded))))
+                .<List<Video>>map(candidates -> new ArrayList<>(Collections.singletonList(
+                        candidates.get(random.nextInt(candidates.size())))));
+    }
+
+    private Observable<List<Video>> randomFeedCandidates(Observable<List<MediaGroup>> feed, Set<String> excluded) {
+        return feed.map(groups -> {
+            List<Video> candidates = new ArrayList<>();
+            Set<String> ids = new HashSet<>(excluded);
+            for (MediaGroup group : groups) collectCandidates(group, ids, candidates, false);
+            return candidates;
+        }).filter(candidates -> !candidates.isEmpty()).take(1);
+    }
+
+    private String randomDateSearch() {
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        Calendar month = Calendar.getInstance(utc);
+        int months = (month.get(Calendar.YEAR) - 2005) * 12 + month.get(Calendar.MONTH) - Calendar.APRIL + 1;
+        month.set(Calendar.DAY_OF_MONTH, 1);
+        month.add(Calendar.MONTH, -random.nextInt(Math.max(1, months)));
+        SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        date.setTimeZone(utc);
+        String start = date.format(month.getTime());
+        month.add(Calendar.MONTH, 1);
+        return "after:" + start + " before:" + date.format(month.getTime());
     }
 
     private Observable<List<Video>> welcomeBatch(Set<String> excluded) {
-        if (saved.isEmpty()) return discoveryBatch(excluded);
-        List<String> terms = new ArrayList<>(saved);
-        Collections.shuffle(terms, random);
-        // Let a small saved catalog cycle once its unseen videos are exhausted.
-        return shuffledSearchBatch(terms, excluded)
-                .switchIfEmpty(Observable.defer(() -> shuffledSearchBatch(terms, currentWelcomeVideo())))
-                .switchIfEmpty(Observable.defer(() -> welcomePlayer != null && welcomePlayer.hasPlayedCurrentVideo()
-                        ? shuffledSearchBatch(terms, Collections.emptySet()) : Observable.empty()));
-    }
-
-    private Set<String> currentWelcomeVideo() {
-        String id = welcomePlayer == null ? null : welcomePlayer.currentVideoId();
-        return id == null ? Collections.emptySet() : Collections.singleton(id);
+        List<String> searches = new ArrayList<>();
+        Collections.addAll(searches, TRAILER_SEARCHES);
+        Collections.shuffle(searches, random);
+        return shuffledSearchBatch(searches, excluded);
     }
 
     private Observable<List<Video>> shuffledSearchBatch(List<String> terms, Set<String> excluded) {
         ContentService service = YouTubeServiceManager.instance().getContentService();
         return onScreen(Observable.fromIterable(terms)
-                .concatMap(term -> randomCandidates(service, term, excluded)
+                .concatMap(term -> randomCandidates(service, term, excluded, true)
                         .onErrorResumeNext(Observable.empty()))
                 .take(1))
                 .map(candidates -> {
@@ -1027,21 +1033,22 @@ public final class OnDemandActivity extends Activity {
                 });
     }
 
-    private Observable<List<Video>> randomCandidates(ContentService service, String term, Set<String> excluded) {
+    private Observable<List<Video>> randomCandidates(ContentService service, String term, Set<String> excluded,
+                                                    boolean trailersOnly) {
         int options = SearchOptions.TYPE_VIDEO;
         if (random.nextBoolean()) options |= SearchOptions.SORT_BY_UPLOAD_DATE;
         return service.getSearchObserve(term, options)
                 .take(1).flatMap(groups -> {
                     List<Video> candidates = new ArrayList<>();
                     Set<String> ids = new HashSet<>(excluded);
-                    for (MediaGroup group : groups) collectCandidates(group, ids, candidates);
+                    for (MediaGroup group : groups) collectCandidates(group, ids, candidates, trailersOnly);
                     if (!candidates.isEmpty()) return Observable.just(candidates);
                     return Observable.fromIterable(groups)
                             .filter(group -> group != null && !TextUtils.isEmpty(group.getNextPageKey()))
                             .take(3)
                             .concatMap(group -> service.continueGroupObserve(group).map(page -> {
                                 List<Video> next = new ArrayList<>();
-                                collectCandidates(page, ids, next);
+                                collectCandidates(page, ids, next, trailersOnly);
                                 return next;
                             }).onErrorResumeNext(Observable.empty()))
                             .filter(next -> !next.isEmpty())
@@ -1049,11 +1056,13 @@ public final class OnDemandActivity extends Activity {
                 });
     }
 
-    private void collectCandidates(MediaGroup group, Set<String> ids, List<Video> candidates) {
+    private void collectCandidates(MediaGroup group, Set<String> ids, List<Video> candidates, boolean trailersOnly) {
         List<MediaItem> items = group == null ? null : group.getMediaItems();
         if (items == null) return;
         for (MediaItem item : items) {
             if (item == null || item.isUpcoming() || item.isLive()) continue;
+            String title = item.getTitle();
+            if (trailersOnly && (title == null || !title.toLowerCase(Locale.ROOT).contains("trailer"))) continue;
             String id = item.getVideoId();
             if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
             candidates.add(Video.from(item));
@@ -1366,7 +1375,10 @@ public final class OnDemandActivity extends Activity {
                 screen.addView(player, new FrameLayout.LayoutParams(-1, -1));
             }
             expandPlayer();
-            if (!sameVideo) player.open(queue, index, queue == randomQueue);
+            if (!sameVideo) {
+                boolean randomPlayback = queue == randomQueue;
+                player.open(queue, index, randomPlayback, randomPlayback && randomTerm == null);
+            }
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Could not start playback", error);
             releasePlayer();
