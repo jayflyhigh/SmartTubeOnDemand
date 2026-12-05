@@ -905,7 +905,12 @@ public final class OnDemandActivity extends Activity {
         if (lastRandomId != null) excluded.add(lastRandomId);
         clearRandomQueue();
         randomTerm = term;
-        request = randomBatch(excluded).subscribe(candidates -> {
+        Observable<List<Video>> source = randomBatch(excluded);
+        if (term == null) {
+            source = source.onErrorResumeNext(Observable.empty())
+                    .switchIfEmpty(Observable.fromCallable(() -> broadFallbackBatch(null)));
+        }
+        request = source.subscribe(candidates -> {
             choosingRandom = false;
             status.setText("");
             lastRandomId = candidates.get(0).videoId;
@@ -921,8 +926,18 @@ public final class OnDemandActivity extends Activity {
 
     private void loadRandomPage(List<Video> queue) {
         if (randomPageRequest != null && !randomPageRequest.isDisposed()) return;
-        randomPageRequest = randomBatch(recentVideos(queue)).subscribe(candidates -> {
+        boolean broad = randomTerm == null;
+        Observable<List<Video>> source = randomBatch(recentVideos(queue));
+        if (broad) {
+            source = source.onErrorResumeNext(Observable.empty())
+                    .switchIfEmpty(Observable.fromCallable(() -> broadFallbackBatch(queue)));
+        }
+        randomPageRequest = source.subscribe(candidates -> {
             if (randomQueue != queue || player == null) return;
+            if (broad && !player.consumeDiscoveryPlayback()
+                    && !DiscoveryAudio.isFallback(candidates.get(0).videoId)) {
+                queue.addAll(broadFallbackBatch(queue));
+            }
             queue.addAll(candidates);
             player.trimHistory(queue);
             player.onQueueUpdated(queue, false);
@@ -932,6 +947,13 @@ public final class OnDemandActivity extends Activity {
         }, () -> {
             if (randomQueue == queue && player != null) player.onQueueUpdated(queue, true);
         });
+    }
+
+    private List<Video> broadFallbackBatch(List<Video> queue) {
+        String previous = queue == null || queue.isEmpty() ? lastRandomId : queue.get(queue.size() - 1).videoId;
+        List<Video> fallback = new ArrayList<>();
+        fallback.add(Video.from(DiscoveryAudio.nextFallback(previous)));
+        return fallback;
     }
 
     private void clearRandomQueue() {
@@ -1072,7 +1094,7 @@ public final class OnDemandActivity extends Activity {
                 welcomeQueue.add(0, welcomeFallback());
                 ensureWelcomePlaying();
             } else {
-                if (!welcomePlayer.consumeAmbientPlayback()) appendWelcomeFallback();
+                if (!welcomePlayer.consumeDiscoveryPlayback()) appendWelcomeFallback();
                 welcomePlayer.trimHistory(welcomeQueue);
                 welcomePlayer.onQueueUpdated(welcomeQueue, false);
             }
@@ -1087,7 +1109,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private Video welcomeFallback() {
-        lastWelcomeFallback = DiscoveryAudio.nextHomeFallback(lastWelcomeFallback);
+        lastWelcomeFallback = DiscoveryAudio.nextFallback(lastWelcomeFallback);
         return Video.from(lastWelcomeFallback);
     }
 

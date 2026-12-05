@@ -57,13 +57,14 @@ final class DemandPlayer extends FrameLayout {
     private boolean autoplay = true;
     private boolean endless;
     private boolean ambient;
-    private boolean ambientPlayed;
+    private boolean discoveryPlayed;
     private boolean verifiedAudio;
     private boolean allowUntaggedAudio;
     private boolean manualAdvance;
     private boolean awaitingNext;
     private final Activity activity;
     private final PlayerView picture;
+    private final View audioCheckCover;
     private final LinearLayout controls;
     private final TextView title;
     private final TextView status;
@@ -127,6 +128,10 @@ final class DemandPlayer extends FrameLayout {
         picture.setFocusable(false);
         picture.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         addView(picture, new LayoutParams(-1, -1));
+        audioCheckCover = new View(activity);
+        audioCheckCover.setBackgroundColor(Color.BLACK);
+        audioCheckCover.setVisibility(GONE);
+        addView(audioCheckCover, new LayoutParams(-1, -1));
         previewStatus = text(activity, "", 14, WHITE);
         previewStatus.setBackgroundColor(PANEL);
         previewStatus.setGravity(Gravity.CENTER);
@@ -256,7 +261,8 @@ final class DemandPlayer extends FrameLayout {
                 verifiedAudio = DiscoveryAudio.isEnglish(language)
                         || (allowUntaggedAudio && DiscoveryAudio.isUntagged(language));
                 player.setVolume(verifiedAudio ? 1f : 0f);
-                if (ambient && verifiedAudio) ambientPlayed = true;
+                audioCheckCover.setVisibility(verifiedAudio ? GONE : VISIBLE);
+                if (verifiedAudio) discoveryPlayed = true;
             }
         });
         engine.setTrackSelector(selector);
@@ -315,8 +321,12 @@ final class DemandPlayer extends FrameLayout {
         } else if (exhausted) {
             awaitingNext = false;
             manualAdvance = false;
-            showControls();
-            refresh();
+            if (endless && !ambient && !verifiedAudio && playbackEnded) {
+                fail("No more videos with English audio were found.");
+            } else {
+                showControls();
+                refresh();
+            }
         }
     }
 
@@ -335,6 +345,7 @@ final class DemandPlayer extends FrameLayout {
     void open(List<Video> videos, int start, boolean continuous) {
         queue = videos;
         endless = continuous;
+        discoveryPlayed = false;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
         load(start, 0);
@@ -346,9 +357,9 @@ final class DemandPlayer extends FrameLayout {
         open(videos, 0, true);
     }
 
-    boolean consumeAmbientPlayback() {
-        boolean played = ambientPlayed;
-        ambientPlayed = false;
+    boolean consumeDiscoveryPlayback() {
+        boolean played = discoveryPlayed;
+        discoveryPlayed = false;
         return played;
     }
 
@@ -449,6 +460,7 @@ final class DemandPlayer extends FrameLayout {
         engine.selectFormat(data.getFormat(FormatItem.TYPE_SUBTITLE));
         engine.setVideo(video);
         player.setVolume(endless ? 0f : 1f);
+        audioCheckCover.setVisibility(endless ? VISIBLE : GONE);
         player.setPlayWhenReady(shouldPlay);
         if (!recovering) title.setText(video.getTitle());
         refresh();
@@ -464,7 +476,7 @@ final class DemandPlayer extends FrameLayout {
                             if (ambient) {
                                 long measured = format.getMediaDurationMs();
                                 long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
-                                if (duration <= 0 && DiscoveryAudio.isHomeFallback(video.videoId)) duration = 30_000;
+                                if (duration <= 0 && DiscoveryAudio.isFallback(video.videoId)) duration = 30_000;
                                 if (format.isLive() || duration <= 0 || duration >= 60_000) {
                                     loading = false;
                                     finishVideo();
@@ -473,12 +485,9 @@ final class DemandPlayer extends FrameLayout {
                             }
                             if (endless) {
                                 MediaFormat english = DiscoveryAudio.englishTrack(format.getAdaptiveFormats());
-                                allowUntaggedAudio = english == null && (DiscoveryAudio.hasEnglishSpeechCaptions(format)
-                                        || (ambient && DiscoveryAudio.isHomeFallback(video.videoId)));
-                                if (english == null && !allowUntaggedAudio) {
-                                    skipUnverifiedVideo();
-                                    return;
-                                }
+                                allowUntaggedAudio = DiscoveryAudio.isFallback(video.videoId)
+                                        || DiscoveryAudio.hasOnlyEnglishAudio(format.getAdaptiveFormats())
+                                        || DiscoveryAudio.hasEnglishSpeechCaptions(format);
                                 if (english != null) {
                                     String codec = english.getMimeType().startsWith("audio/webm") ? "opus" : "mp4a";
                                     String language = english.getLanguage();
@@ -486,7 +495,6 @@ final class DemandPlayer extends FrameLayout {
                                         language = english.getAudioTrackId().split("\\.", 2)[0];
                                     }
                                     engine.selectFormat(ExoFormatItem.fromAudioSpecs(codec + "," + language));
-                                    allowUntaggedAudio = ambient && DiscoveryAudio.isHomeFallback(video.videoId);
                                 }
                             }
                             video.sync(format);
@@ -556,7 +564,7 @@ final class DemandPlayer extends FrameLayout {
             return;
         }
         if (player.getPlaybackState() == Player.STATE_READY) {
-            if (endless && !verifiedAudio && engine.getPositionMs() >= 1_000) {
+            if (endless && !verifiedAudio && engine.getPositionMs() >= 1_500) {
                 skipUnverifiedVideo();
                 return;
             }

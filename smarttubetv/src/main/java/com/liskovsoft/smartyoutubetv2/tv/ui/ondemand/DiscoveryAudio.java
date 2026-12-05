@@ -8,17 +8,17 @@ import java.util.List;
 import java.util.Locale;
 
 final class DiscoveryAudio {
-    // Public English-language clips used only when Home has no verified discovery clip ready.
-    private static final String[] HOME_FALLBACK_IDS = {"jNQXAC9IVRw", "CMNry4PE93Y"};
+    // Public English-language clips used when broad discovery has no verified clip ready.
+    private static final String[] FALLBACK_IDS = {"jNQXAC9IVRw", "CMNry4PE93Y"};
 
     private DiscoveryAudio() {}
 
-    static String nextHomeFallback(String previous) {
-        return HOME_FALLBACK_IDS[0].equals(previous) ? HOME_FALLBACK_IDS[1] : HOME_FALLBACK_IDS[0];
+    static String nextFallback(String previous) {
+        return FALLBACK_IDS[0].equals(previous) ? FALLBACK_IDS[1] : FALLBACK_IDS[0];
     }
 
-    static boolean isHomeFallback(String videoId) {
-        return HOME_FALLBACK_IDS[0].equals(videoId) || HOME_FALLBACK_IDS[1].equals(videoId);
+    static boolean isFallback(String videoId) {
+        return FALLBACK_IDS[0].equals(videoId) || FALLBACK_IDS[1].equals(videoId);
     }
 
     private static String languageOf(MediaFormat format) {
@@ -46,6 +46,17 @@ final class DiscoveryAudio {
             }
         }
         return dubbed;
+    }
+
+    static boolean hasOnlyEnglishAudio(List<MediaFormat> formats) {
+        if (formats == null) return false;
+        boolean found = false;
+        for (MediaFormat track : formats) {
+            if (!isAudio(track)) continue;
+            if (!isEnglish(languageOf(track))) return false;
+            found = true;
+        }
+        return found;
     }
 
     static boolean hasEnglishSpeechCaptions(MediaItemFormatInfo stream) {
