@@ -98,6 +98,7 @@ final class DemandPlayer extends FrameLayout {
     private Dialog menu;
     private boolean fullscreen;
     private boolean loading;
+    private boolean changingVideo;
     private boolean failed;
     private boolean released;
     private boolean resumePlaying;
@@ -215,7 +216,7 @@ final class DemandPlayer extends FrameLayout {
         timeline.setSplitTrack(false);
         timeline.setPadding(dp(activity, 6), 0, dp(activity, 2), 0);
         timeline.setOnFocusChangeListener((view, focused) ->
-                view.setBackground(surface(activity, DARK, focused ? YELLOW : Color.TRANSPARENT)));
+                view.setBackground(focused ? surface(activity, PANEL, Color.TRANSPARENT) : null));
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { showControls(); }
             @Override public void onStopTrackingTouch(SeekBar bar) {}
@@ -380,6 +381,8 @@ final class DemandPlayer extends FrameLayout {
         queue = videos;
         endless = continuous;
         this.freshRandomOnAdvance = freshRandomOnAdvance;
+        changingVideo = false;
+        index = start;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
         load(start, 0);
@@ -436,6 +439,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void startVideo(int position, long start, boolean revealControls) {
+        if (position != index) changingVideo = true;
         recoveryAttempts = 0;
         recoveryVideoFormat = null;
         qualityOverride = null;
@@ -689,12 +693,13 @@ final class DemandPlayer extends FrameLayout {
     private void refresh() {
         if (released || queue == null) return;
         int state = player.getPlaybackState();
+        if (!loading && state == Player.STATE_READY) changingVideo = false;
         boolean reconnecting = retryAfter != 0 || (loading && recoveryAttempts > 0);
         if (!fullscreen) {
             if (ambient) return;
-            previewStatus.setVisibility(failed || reconnecting || awaitingNext ? VISIBLE : GONE);
-            if (failed || reconnecting || awaitingNext) previewStatus.setText(
-                    failed ? status.getText() : awaitingNext ? "Loading next video…" : "Reconnecting…");
+            boolean showRecovery = reconnecting && !changingVideo && !awaitingNext;
+            previewStatus.setVisibility(failed || showRecovery ? VISIBLE : GONE);
+            if (failed || showRecovery) previewStatus.setText(failed ? status.getText() : "Reconnecting…");
             return;
         }
         boolean playing = player.getPlayWhenReady() && state != Player.STATE_ENDED;
@@ -714,10 +719,10 @@ final class DemandPlayer extends FrameLayout {
         previous.setVisibility(endless || index > 0 ? VISIBLE : INVISIBLE);
         next.setVisibility(endless || index + 1 < queue.size() ? VISIBLE : INVISIBLE);
         retry.setVisibility(failed ? VISIBLE : GONE);
-        status.setVisibility(failed || loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-        if (!failed) status.setText(awaitingNext ? "Loading next video…" : reconnecting ? "Reconnecting…"
-                : loading ? "Loading video…" : "Buffering…");
-        boolean waiting = !failed && (loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING);
+        boolean waiting = !failed && !changingVideo && !awaitingNext
+                && (loading || reconnecting || state == Player.STATE_BUFFERING);
+        status.setVisibility(failed || waiting ? VISIBLE : GONE);
+        if (waiting) status.setText(reconnecting ? "Reconnecting…" : loading ? "Loading video…" : "Buffering…");
         previewStatus.setVisibility(waiting && controls.getVisibility() != VISIBLE ? VISIBLE : GONE);
         if (waiting) previewStatus.setText(status.getText());
     }
@@ -792,14 +797,19 @@ final class DemandPlayer extends FrameLayout {
             boolean shortcutsVisible = shortcuts.getVisibility() == VISIBLE;
             View focused = findFocus();
             if (key == KeyEvent.KEYCODE_DPAD_UP) {
-                if (down) showShortcuts();
+                if (down && event.getRepeatCount() == 0 && !timelineVisible) {
+                    if (shortcutsVisible) hideShortcuts();
+                    else showShortcuts();
+                }
                 return true;
             }
             if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (down) {
-                    hideShortcuts();
-                    keepControlsOpen = true;
-                    showControls();
+                if (down && event.getRepeatCount() == 0 && !shortcutsVisible) {
+                    if (timelineVisible) hideControls();
+                    else {
+                        keepControlsOpen = true;
+                        showControls();
+                    }
                 }
                 return true;
             }
