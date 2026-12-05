@@ -187,15 +187,16 @@ public final class OnDemandActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView brand = text(this, "YouTube", 34, WHITE);
         brand.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
-        LinearLayout branding = column(this);
-        branding.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout branding = new LinearLayout(this);
+        branding.setGravity(Gravity.CENTER_VERTICAL);
         brand.setIncludeFontPadding(false);
         branding.addView(brand);
         TextView product = text(this, "ON DEMAND", 15, YELLOW);
         product.setIncludeFontPadding(false);
         product.setLetterSpacing(0.15f);
-        branding.addView(product);
-        header.addView(branding);
+        LinearLayout.LayoutParams productPlacement = new LinearLayout.LayoutParams(-2, -2);
+        productPlacement.setMarginStart(dp(this, 10));
+        branding.addView(product, productPlacement);
         profile = new ImageView(this);
         profile.setScaleType(ImageView.ScaleType.CENTER_CROP);
         profile.setClipToOutline(true);
@@ -204,8 +205,9 @@ public final class OnDemandActivity extends Activity {
         focusSurface(profile, true);
         profile.setOnClickListener(view -> openProfile());
         LinearLayout.LayoutParams profileSize = new LinearLayout.LayoutParams(dp(this, 45), dp(this, 45));
-        profileSize.setMarginStart(dp(this, 12));
+        profileSize.setMarginEnd(dp(this, 12));
         header.addView(profile, profileSize);
+        header.addView(branding);
         header.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
         TextClock clock = new TextClock(this);
         clock.setFormat12Hour("h:mm a");
@@ -480,6 +482,12 @@ public final class OnDemandActivity extends Activity {
 
     private void persistSaved() {
         preferences.edit().putString("searches", new JSONArray(saved).toString()).apply();
+        if (!welcomeEnabled) return;
+        if (welcomeRequest != null) welcomeRequest.dispose();
+        welcomeRequest = null;
+        releaseWelcomePlayer();
+        welcomeQueue.clear();
+        if (active) loadWelcomePage();
     }
 
     private void newSearch(String term, String source) {
@@ -945,7 +953,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private Observable<List<Video>> randomBatch(Set<String> excluded) {
-        if (randomTerm == null) return discoveryBatch(false, excluded);
+        if (randomTerm == null) return discoveryBatch(excluded);
         ContentService service = YouTubeServiceManager.instance().getContentService();
         String term = randomTerm;
         if (!randomSearchStarted) {
@@ -977,20 +985,40 @@ public final class OnDemandActivity extends Activity {
             if (group == null) continue;
             String next = group.getNextPageKey();
             if (!TextUtils.isEmpty(next) && randomSearchKeys.add(next)) randomSearchPages.addLast(group);
-            collectCandidates(group, false, ids, candidates);
+            collectCandidates(group, ids, candidates);
         }
         if (candidates.isEmpty()) return nextSavedRandomPage(service, excluded, budget);
         Collections.shuffle(candidates, random);
         return Observable.just(candidates);
     }
 
-    private Observable<List<Video>> discoveryBatch(boolean shortOnly, Set<String> excluded) {
-        ContentService service = YouTubeServiceManager.instance().getContentService();
+    private Observable<List<Video>> discoveryBatch(Set<String> excluded) {
         List<String> topics = new ArrayList<>();
         Collections.addAll(topics, RANDOM_TOPICS);
         Collections.shuffle(topics, random);
-        return onScreen(Observable.fromIterable(topics.subList(0, 4))
-                .concatMap(topic -> randomCandidates(service, topic, shortOnly, excluded)
+        return shuffledSearchBatch(topics.subList(0, 4), excluded);
+    }
+
+    private Observable<List<Video>> welcomeBatch(Set<String> excluded) {
+        if (saved.isEmpty()) return discoveryBatch(excluded);
+        List<String> terms = new ArrayList<>(saved);
+        Collections.shuffle(terms, random);
+        // Let a small saved catalog cycle once its unseen videos are exhausted.
+        return shuffledSearchBatch(terms, excluded)
+                .switchIfEmpty(Observable.defer(() -> shuffledSearchBatch(terms, currentWelcomeVideo())))
+                .switchIfEmpty(Observable.defer(() -> welcomePlayer != null && welcomePlayer.hasPlayedCurrentVideo()
+                        ? shuffledSearchBatch(terms, Collections.emptySet()) : Observable.empty()));
+    }
+
+    private Set<String> currentWelcomeVideo() {
+        String id = welcomePlayer == null ? null : welcomePlayer.currentVideoId();
+        return id == null ? Collections.emptySet() : Collections.singleton(id);
+    }
+
+    private Observable<List<Video>> shuffledSearchBatch(List<String> terms, Set<String> excluded) {
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        return onScreen(Observable.fromIterable(terms)
+                .concatMap(term -> randomCandidates(service, term, excluded)
                         .onErrorResumeNext(Observable.empty()))
                 .take(1))
                 .map(candidates -> {
@@ -999,22 +1027,21 @@ public final class OnDemandActivity extends Activity {
                 });
     }
 
-    private Observable<List<Video>> randomCandidates(ContentService service, String topic, boolean shortOnly,
-                                                    Set<String> excluded) {
-        int options = SearchOptions.TYPE_VIDEO | (shortOnly ? SearchOptions.DURATION_UNDER_4 : 0);
+    private Observable<List<Video>> randomCandidates(ContentService service, String term, Set<String> excluded) {
+        int options = SearchOptions.TYPE_VIDEO;
         if (random.nextBoolean()) options |= SearchOptions.SORT_BY_UPLOAD_DATE;
-        return service.getSearchObserve(shortOnly ? topic + " shorts" : topic, options)
+        return service.getSearchObserve(term, options)
                 .take(1).flatMap(groups -> {
                     List<Video> candidates = new ArrayList<>();
                     Set<String> ids = new HashSet<>(excluded);
-                    for (MediaGroup group : groups) collectCandidates(group, shortOnly, ids, candidates);
+                    for (MediaGroup group : groups) collectCandidates(group, ids, candidates);
                     if (!candidates.isEmpty()) return Observable.just(candidates);
                     return Observable.fromIterable(groups)
-                            .filter(group -> !TextUtils.isEmpty(group.getNextPageKey()))
+                            .filter(group -> group != null && !TextUtils.isEmpty(group.getNextPageKey()))
                             .take(3)
                             .concatMap(group -> service.continueGroupObserve(group).map(page -> {
                                 List<Video> next = new ArrayList<>();
-                                collectCandidates(page, shortOnly, ids, next);
+                                collectCandidates(page, ids, next);
                                 return next;
                             }).onErrorResumeNext(Observable.empty()))
                             .filter(next -> !next.isEmpty())
@@ -1022,16 +1049,14 @@ public final class OnDemandActivity extends Activity {
                 });
     }
 
-    private void collectCandidates(MediaGroup group, boolean shortOnly, Set<String> ids, List<Video> candidates) {
+    private void collectCandidates(MediaGroup group, Set<String> ids, List<Video> candidates) {
         List<MediaItem> items = group == null ? null : group.getMediaItems();
         if (items == null) return;
         for (MediaItem item : items) {
             if (item == null || item.isUpcoming() || item.isLive()) continue;
             String id = item.getVideoId();
             if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
-            Video video = Video.from(item);
-            // Shorts cards can omit duration. Validate it when opening the stream.
-            if (!shortOnly || SearchFilters.durationOf(video) <= 60_000) candidates.add(video);
+            candidates.add(Video.from(item));
         }
     }
 
@@ -1086,7 +1111,7 @@ public final class OnDemandActivity extends Activity {
     private void loadWelcomePage() {
         if (!welcomeEnabled || !active || (welcomeRequest != null && !welcomeRequest.isDisposed())) return;
         boolean[] delivered = {false};
-        welcomeRequest = Observable.defer(() -> discoveryBatch(true, recentVideos(welcomeQueue))).subscribe(candidates -> {
+        welcomeRequest = Observable.defer(() -> welcomeBatch(recentVideos(welcomeQueue))).subscribe(candidates -> {
             if (!welcomeEnabled) return;
             delivered[0] = true;
             List<Video> batch = candidates.subList(0, Math.min(8, candidates.size()));

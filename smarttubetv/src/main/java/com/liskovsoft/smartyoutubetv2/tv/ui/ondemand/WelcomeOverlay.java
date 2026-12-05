@@ -18,7 +18,7 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
 final class WelcomeOverlay extends FrameLayout {
-    private static final long SLIDE_START_MS = 5_500;
+    private static final long SLIDE_START_MS = 7_750;
     private static final long SLIDE_DURATION_MS = 950;
     private MediaPlayer sound;
     private boolean audioEnabled = true;
