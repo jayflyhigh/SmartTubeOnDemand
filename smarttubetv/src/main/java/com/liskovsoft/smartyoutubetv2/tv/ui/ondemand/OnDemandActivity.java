@@ -68,6 +68,10 @@ public final class OnDemandActivity extends Activity {
     private final Random random = new Random();
     private String lastRandomId;
     private List<Video> randomQueue;
+    private String randomTerm;
+    private final ArrayDeque<MediaGroup> randomSearchPages = new ArrayDeque<>();
+    private final Set<String> randomSearchKeys = new HashSet<>();
+    private boolean randomSearchStarted;
     private Disposable randomPageRequest;
     private final List<Video> welcomeQueue = new ArrayList<>();
     private Disposable welcomeRequest;
@@ -79,7 +83,7 @@ public final class OnDemandActivity extends Activity {
     private final Runnable retryWelcome = this::loadWelcomePage;
     private boolean choosingRandom;
 
-    private enum Section { HOME, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
+    private enum Section { HOME, RANDOM, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
 
     private Section section = Section.HOME;
     private Section accountDestination;
@@ -117,13 +121,14 @@ public final class OnDemandActivity extends Activity {
     private View homeSearch;
     private View homeChannels;
     private View homePlaylists;
+    private View homeRandom;
     private Disposable signInRequest;
     private Dialog browserDialog;
 
     private Disposable request;
     private String query;
     private String origin;
-    private String homeSelection;
+    private String randomSelection;
     private View browserSelection;
     private int focusIndex;
     private int restoreIndex;
@@ -148,15 +153,9 @@ public final class OnDemandActivity extends Activity {
             Log.w(TAG, "Could not read saved searches", error);
         }
         buildBrowser();
-        showHome(null);
+        showHome();
         updateProfile();
-        welcomeEnabled = true;
-        welcomeOverlay = new WelcomeOverlay(this);
-        welcomeOverlay.whenReady(() -> {
-            welcomeReady = true;
-            ensureWelcomePlaying();
-        });
-        preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
+        showWelcome(true);
         if (state != null && state.getString("query") != null) {
             filters.duration = state.getInt("duration");
             filters.date = state.getInt("date");
@@ -177,11 +176,15 @@ public final class OnDemandActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView brand = text(this, "YouTube", 34, WHITE);
         brand.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
-        header.addView(brand);
+        LinearLayout branding = column(this);
+        branding.setGravity(Gravity.CENTER_HORIZONTAL);
+        brand.setIncludeFontPadding(false);
+        branding.addView(brand);
         TextView product = text(this, "ON DEMAND", 15, YELLOW);
-        product.setPadding(dp(this, 14), 0, 0, 0);
+        product.setIncludeFontPadding(false);
         product.setLetterSpacing(0.15f);
-        header.addView(product);
+        branding.addView(product);
+        header.addView(branding);
         profile = new ImageView(this);
         profile.setScaleType(ImageView.ScaleType.CENTER_CROP);
         profile.setClipToOutline(true);
@@ -199,7 +202,7 @@ public final class OnDemandActivity extends Activity {
         clock.setTextSize(22);
         clock.setTextColor(WHITE);
         header.addView(clock);
-        browser.addView(header, new LinearLayout.LayoutParams(-1, dp(this, 51)));
+        browser.addView(header, new LinearLayout.LayoutParams(-1, dp(this, 58)));
         View line = new View(this);
         line.setBackgroundColor(BORDER);
         browser.addView(line, new LinearLayout.LayoutParams(-1, dp(this, 2)));
@@ -257,7 +260,7 @@ public final class OnDemandActivity extends Activity {
         priority = addSideAction(right, this::choosePriority);
         save = addSideAction(right, this::saveSearch);
         remove = addSideAction(right, () -> {
-            if (homeSelection != null) confirmRemoval(homeSelection);
+            if (randomSelection != null) confirmRemoval(randomSelection);
         });
         remove.setText("Remove Saved Search");
     }
@@ -282,7 +285,7 @@ public final class OnDemandActivity extends Activity {
         duration.setText("Duration  ·  " + SearchFilters.DURATIONS[filters.duration]);
         date.setText("Upload Date  ·  " + SearchFilters.DATES[filters.date]);
         priority.setText("Prioritize  ·  " + SearchFilters.PRIORITIES[filters.priority]);
-        save.setText(isSaved(query) ? "Search Saved" : "Save Search");
+        save.setText(isSaved(query) ? "Saved to Random" : "Save to Random");
     }
 
     private void chooseDuration() {
@@ -311,13 +314,13 @@ public final class OnDemandActivity extends Activity {
         });
     }
 
-    private void showHome(String selected) {
+    private void showHome() {
         stopPlayer();
         cancelRequest();
         section = Section.HOME;
         parentPage = null;
         query = null;
-        homeSelection = selected;
+        randomSelection = null;
         collections.clear();
         sort.setVisibility(View.GONE);
         heading.setText("Home");
@@ -335,10 +338,25 @@ public final class OnDemandActivity extends Activity {
         homeSearch = homeRow("Search", null, () -> openSearch(""));
         homeChannels = homeRow("Channels", null, () -> openLibrary(Section.CHANNELS));
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
-        homeRow("Random", null, this::playRandom);
-        View target = homeSearch;
+        homeRandom = homeRow("Random", null, () -> showRandomMenu(null));
+        homeSearch.requestFocus();
+        if (active && !welcomeEnabled) showWelcome(false);
+    }
+
+    private void showRandomMenu(String selected) {
+        cancelRequest();
+        section = Section.RANDOM;
+        query = null;
+        randomSelection = null;
+        heading.setText("Random");
+        status.setText("");
+        pageAction.setVisibility(View.GONE);
+        updateActions();
+        clearRows();
+        scroll.scrollTo(0, 0);
+        View target = homeRow("All Videos", null, () -> playRandom(null));
         for (String term : saved) {
-            View row = homeRow(term, term, () -> newSearch(term, term));
+            View row = homeRow(term, term, () -> playRandom(term));
             if (term.equals(selected)) target = row;
         }
         target.requestFocus();
@@ -351,7 +369,7 @@ public final class OnDemandActivity extends Activity {
         row.setOnFocusChangeListener((view, focused) -> {
             if (focused) {
                 browserSelection = row;
-                homeSelection = term;
+                randomSelection = term;
                 remove.setVisibility(term == null ? View.GONE : View.VISIBLE);
             }
         });
@@ -418,7 +436,7 @@ public final class OnDemandActivity extends Activity {
             saved.remove(term);
             persistSaved();
             dialog.dismiss();
-            showHome(null);
+            showRandomMenu(null);
         }));
         showDialog(dialog, panel);
         cancel.requestFocus();
@@ -598,7 +616,7 @@ public final class OnDemandActivity extends Activity {
 
     private void accountChanged() {
         updateProfile();
-        showHome(null);
+        showHome();
         profile.requestFocus();
     }
 
@@ -869,20 +887,20 @@ public final class OnDemandActivity extends Activity {
         });
     }
 
-    private void playRandom() {
+    private void playRandom(String term) {
         if (choosingRandom) return;
         choosingRandom = true;
         status.setText("Finding a random video…");
         Set<String> excluded = new HashSet<>();
         if (lastRandomId != null) excluded.add(lastRandomId);
-        request = discoveryBatch(false, excluded).subscribe(candidates -> {
+        clearRandomQueue();
+        randomTerm = term;
+        request = randomBatch(excluded).subscribe(candidates -> {
             choosingRandom = false;
             status.setText("");
-            int start = candidates.size() > 1 ? 1 : 0;
-            lastRandomId = candidates.get(start).videoId;
-            clearRandomQueue();
+            lastRandomId = candidates.get(0).videoId;
             randomQueue = candidates;
-            openVideo(candidates, start);
+            openVideo(candidates, 0);
         }, error -> {
             Log.w(TAG, "Could not find a random video", error);
             randomUnavailable();
@@ -893,7 +911,7 @@ public final class OnDemandActivity extends Activity {
 
     private void loadRandomPage(List<Video> queue) {
         if (randomPageRequest != null && !randomPageRequest.isDisposed()) return;
-        randomPageRequest = discoveryBatch(false, recentVideos(queue)).subscribe(candidates -> {
+        randomPageRequest = randomBatch(recentVideos(queue)).subscribe(candidates -> {
             if (randomQueue != queue || player == null) return;
             queue.addAll(candidates);
             player.trimHistory(queue);
@@ -910,6 +928,50 @@ public final class OnDemandActivity extends Activity {
         if (randomPageRequest != null) randomPageRequest.dispose();
         randomPageRequest = null;
         randomQueue = null;
+        randomTerm = null;
+        randomSearchPages.clear();
+        randomSearchKeys.clear();
+        randomSearchStarted = false;
+    }
+
+    private Observable<List<Video>> randomBatch(Set<String> excluded) {
+        if (randomTerm == null) return discoveryBatch(false, excluded);
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        String term = randomTerm;
+        if (!randomSearchStarted) {
+            return onScreen(service.getSearchObserve(term, SearchOptions.TYPE_VIDEO)).take(1)
+                    .flatMap(groups -> {
+                        randomSearchStarted = true;
+                        return savedRandomCandidates(service, groups, excluded, 4);
+                    });
+        }
+        return nextSavedRandomPage(service, excluded, 4);
+    }
+
+    private Observable<List<Video>> nextSavedRandomPage(ContentService service, Set<String> excluded, int budget) {
+        if (budget == 0 || randomSearchPages.isEmpty()) return Observable.empty();
+        MediaGroup previous = randomSearchPages.peekFirst();
+        return onScreen(service.continueGroupObserve(previous)).take(1)
+                .map(Collections::singletonList).defaultIfEmpty(Collections.emptyList())
+                .flatMap(groups -> {
+                    randomSearchPages.removeFirst();
+                    return savedRandomCandidates(service, groups, excluded, budget - 1);
+                });
+    }
+
+    private Observable<List<Video>> savedRandomCandidates(ContentService service, List<MediaGroup> groups,
+                                                           Set<String> excluded, int budget) {
+        Set<String> ids = new HashSet<>(excluded);
+        List<Video> candidates = new ArrayList<>();
+        for (MediaGroup group : groups) {
+            if (group == null) continue;
+            String next = group.getNextPageKey();
+            if (!TextUtils.isEmpty(next) && randomSearchKeys.add(next)) randomSearchPages.addLast(group);
+            collectCandidates(group, false, ids, candidates);
+        }
+        if (candidates.isEmpty()) return nextSavedRandomPage(service, excluded, budget);
+        Collections.shuffle(candidates, random);
+        return Observable.just(candidates);
     }
 
     private Observable<List<Video>> discoveryBatch(boolean shortOnly, Set<String> excluded) {
@@ -931,21 +993,34 @@ public final class OnDemandActivity extends Activity {
         return service.getSearchObserve(shortOnly ? topic + " shorts" : topic, options).map(groups -> {
             List<Video> candidates = new ArrayList<>();
             Set<String> ids = new HashSet<>(excluded);
-            for (MediaGroup group : groups) {
-                List<MediaItem> items = group == null ? null : group.getMediaItems();
-                if (items == null) continue;
-                for (MediaItem item : items) {
-                    if (item == null || item.isUpcoming() || item.isLive()) continue;
-                    String id = item.getVideoId();
-                    if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
-                    Video video = Video.from(item);
-                    long duration = SearchFilters.durationOf(video);
-                    // Shorts search cards can omit duration. The player checks their stream metadata before opening.
-                    if (!shortOnly || duration < 60_000) candidates.add(video);
-                }
-            }
+            for (MediaGroup group : groups) collectCandidates(group, shortOnly, ids, candidates);
             return candidates;
         }).filter(candidates -> !candidates.isEmpty()).take(1);
+    }
+
+    private void collectCandidates(MediaGroup group, boolean shortOnly, Set<String> ids, List<Video> candidates) {
+        List<MediaItem> items = group == null ? null : group.getMediaItems();
+        if (items == null) return;
+        for (MediaItem item : items) {
+            if (item == null || item.isUpcoming() || item.isLive()) continue;
+            String id = item.getVideoId();
+            if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
+            Video video = Video.from(item);
+            // Shorts cards can omit duration. Validate it when opening the stream.
+            if (!shortOnly || SearchFilters.durationOf(video) < 60_000) candidates.add(video);
+        }
+    }
+
+    private void showWelcome(boolean animate) {
+        welcomeEnabled = true;
+        welcomeReady = false;
+        welcomeOverlay = new WelcomeOverlay(this, animate);
+        welcomeOverlay.whenReady(() -> {
+            welcomeReady = true;
+            ensureWelcomePlaying();
+        });
+        preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
+        if (active) loadWelcomePage();
     }
 
     private Set<String> recentVideos(List<Video> queue) {
@@ -1021,7 +1096,7 @@ public final class OnDemandActivity extends Activity {
 
     private void randomUnavailable() {
         choosingRandom = false;
-        status.setText("Couldn’t find a video. Try Random again.");
+        status.setText("Couldn’t find more videos for this option. Try again.");
     }
 
     private void cancelRandom() {
@@ -1329,13 +1404,14 @@ public final class OnDemandActivity extends Activity {
             restoreParent();
         } else if (section == Section.SEARCH) {
             String previousQuery = query;
-            showHome(origin);
+            showHome();
             openSearch(previousQuery);
         } else if (section != Section.HOME) {
             Section previous = section;
-            showHome(null);
+            showHome();
             if (previous == Section.CHANNELS) homeChannels.requestFocus();
             if (previous == Section.PLAYLISTS) homePlaylists.requestFocus();
+            if (previous == Section.RANDOM) homeRandom.requestFocus();
         } else {
             finish();
         }

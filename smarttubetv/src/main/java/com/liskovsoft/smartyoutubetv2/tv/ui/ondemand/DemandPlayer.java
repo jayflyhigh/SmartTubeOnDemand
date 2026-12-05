@@ -30,6 +30,8 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaFormat;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
@@ -55,6 +57,8 @@ final class DemandPlayer extends FrameLayout {
     private boolean autoplay = true;
     private boolean endless;
     private boolean ambient;
+    private boolean verifiedAudio;
+    private boolean allowUntaggedAudio;
     private boolean manualAdvance;
     private boolean awaitingNext;
     private final Activity activity;
@@ -245,6 +249,13 @@ final class DemandPlayer extends FrameLayout {
             @Override public void onBuffering() { recovery.onBuffering(); }
             @Override public void onSeekEnd() { recovery.onSeekEnd(); }
             @Override public void onPlayEnd() { finishVideo(); }
+            @Override public void onTrackChanged(FormatItem track) {
+                if (!endless || track.getType() != FormatItem.TYPE_AUDIO) return;
+                String language = track.getLanguage();
+                verifiedAudio = DiscoveryAudio.isEnglish(language)
+                        || (allowUntaggedAudio && DiscoveryAudio.isUntagged(language));
+                player.setVolume(verifiedAudio ? 1f : 0f);
+            }
         });
         engine.setTrackSelector(selector);
         player = initializer.createPlayer(activity, new CustomOverridesRenderersFactory(activity), selector);
@@ -409,6 +420,8 @@ final class DemandPlayer extends FrameLayout {
         playbackEnded = false;
         awaitingNext = false;
         manualAdvance = false;
+        verifiedAudio = false;
+        allowUntaggedAudio = false;
         playbackError = null;
         recovery.onEngineReleased();
         if (!recovering) recovery.onNewVideo(video);
@@ -427,6 +440,7 @@ final class DemandPlayer extends FrameLayout {
         engine.selectFormat(data.getFormat(FormatItem.TYPE_AUDIO));
         engine.selectFormat(data.getFormat(FormatItem.TYPE_SUBTITLE));
         engine.setVideo(video);
+        player.setVolume(endless ? 0f : 1f);
         player.setPlayWhenReady(shouldPlay);
         if (!recovering) title.setText(video.getTitle());
         refresh();
@@ -448,6 +462,18 @@ final class DemandPlayer extends FrameLayout {
                                     return;
                                 }
                             }
+                            if (endless) {
+                                MediaFormat english = DiscoveryAudio.englishTrack(format.getAdaptiveFormats());
+                                allowUntaggedAudio = english == null && DiscoveryAudio.hasEnglishSpeechCaptions(format);
+                                if (english == null && !allowUntaggedAudio) {
+                                    skipUnverifiedVideo();
+                                    return;
+                                }
+                                if (english != null) {
+                                    String codec = english.getMimeType().startsWith("audio/webm") ? "opus" : "mp4a";
+                                    engine.selectFormat(ExoFormatItem.fromAudioSpecs(codec + "," + english.getLanguage()));
+                                }
+                            }
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();
@@ -464,6 +490,12 @@ final class DemandPlayer extends FrameLayout {
         } catch (RuntimeException | LinkageError error) {
             loadFailed(error);
         }
+    }
+
+    private void skipUnverifiedVideo() {
+        loading = false;
+        if (autoplay) finishVideo();
+        else fail("This video doesn’t have verified English audio.");
     }
 
     private void loadFailed(Throwable error) {
@@ -509,6 +541,10 @@ final class DemandPlayer extends FrameLayout {
             return;
         }
         if (player.getPlaybackState() == Player.STATE_READY) {
+            if (endless && !verifiedAudio && engine.getPositionMs() >= 1_000) {
+                skipUnverifiedVideo();
+                return;
+            }
             lastPosition = Math.max(0, engine.getPositionMs());
             if (readySince == 0) {
                 readySince = now;

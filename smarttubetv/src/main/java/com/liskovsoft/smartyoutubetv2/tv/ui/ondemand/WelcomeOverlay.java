@@ -24,14 +24,16 @@ final class WelcomeOverlay extends FrameLayout {
     private final TextView greeting;
     private final LinearLayout logo;
     private final int inset;
+    private final boolean animateIntro;
     private boolean started;
     private boolean pinned;
     private Runnable onReady;
     private final Runnable slide = this::slideLogo;
     private final Runnable finish = this::pinLogo;
 
-    WelcomeOverlay(Context context) {
+    WelcomeOverlay(Context context, boolean animateIntro) {
         super(context);
+        this.animateIntro = animateIntro;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         inset = dp(context, 8);
         backdrop = new View(context);
@@ -51,10 +53,12 @@ final class WelcomeOverlay extends FrameLayout {
         logo.setBackground(surface(context, 0xea102951, BORDER));
         TextView youtube = text(context, "YouTube", 28, WHITE);
         youtube.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
-        logo.addView(youtube);
+        youtube.setGravity(Gravity.CENTER);
+        logo.addView(youtube, new LinearLayout.LayoutParams(-1, -2));
         TextView onDemand = text(context, "ON DEMAND", 12, YELLOW);
         onDemand.setLetterSpacing(0.15f);
-        logo.addView(onDemand);
+        onDemand.setGravity(Gravity.CENTER);
+        logo.addView(onDemand, new LinearLayout.LayoutParams(-1, -2));
         addView(logo, centered());
     }
 
@@ -62,6 +66,12 @@ final class WelcomeOverlay extends FrameLayout {
         super.onLayout(changed, left, top, right, bottom);
         if (started || getWidth() == 0 || getHeight() == 0) return;
         started = true;
+        if (!animateIntro) {
+            logo.setPivotX(logo.getWidth());
+            logo.setPivotY(logo.getHeight());
+            post(finish);
+            return;
+        }
         logo.setAlpha(0f);
         logo.setScaleX(0.85f);
         logo.setScaleY(0.85f);
