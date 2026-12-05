@@ -55,6 +55,8 @@ import java.util.TimeZone;
 import java.util.Set;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import io.reactivex.Observable;
 import io.reactivex.android.schedulers.AndroidSchedulers;
@@ -65,6 +67,7 @@ import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 public final class OnDemandActivity extends Activity {
     private static final String TAG = "OnDemandActivity";
     private static final int PAGE_TIMEOUT_SECONDS = 25;
+    private static final Pattern CHANNEL_WORD_START = Pattern.compile("(?<![\\p{L}\\p{N}'’])\\p{N}*\\p{L}");
     private static final String[] TRAILER_SEARCHES = {
             "official movie trailer", "new movie trailers", "classic movie trailer", "international movie trailer"
     };
@@ -86,9 +89,8 @@ public final class OnDemandActivity extends Activity {
     private Disposable randomPageRequest;
     private final List<Video> welcomeQueue = new ArrayList<>();
     private Disposable welcomeRequest;
-    private WelcomeOverlay welcomeOverlay;
+    private View previewLogo;
     private DemandPlayer welcomePlayer;
-    private boolean welcomeReady;
     private boolean welcomeEnabled;
     private boolean active;
     private final Runnable retryWelcome = () -> {
@@ -169,7 +171,7 @@ public final class OnDemandActivity extends Activity {
         buildBrowser();
         showHome();
         updateProfile();
-        showWelcome(true);
+        showHomePreview();
         if (state != null && state.getString("query") != null) {
             filters.duration = state.getInt("duration");
             filters.date = state.getInt("date");
@@ -356,7 +358,7 @@ public final class OnDemandActivity extends Activity {
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
         homeRandom = homeRow("YouTube TV", null, () -> showRandomMenu(null));
         homeSearch.requestFocus();
-        if (active && !welcomeEnabled) showWelcome(false);
+        if (active && !welcomeEnabled) showHomePreview();
     }
 
     private void showRandomMenu(String selected) {
@@ -389,7 +391,17 @@ public final class OnDemandActivity extends Activity {
     }
 
     private String tvChannelLabel(int number, String term) {
-        return number + " - " + (term == null ? "24/7 TV Channel" : term);
+        return number + " - " + tvChannelName(term);
+    }
+
+    private String tvChannelName(String term) {
+        if (term == null) return "24/7 TV Channel";
+        Matcher match = CHANNEL_WORD_START.matcher(term);
+        StringBuffer title = new StringBuffer();
+        while (match.find()) {
+            match.appendReplacement(title, Matcher.quoteReplacement(match.group().toUpperCase(Locale.getDefault())));
+        }
+        return match.appendTail(title).toString();
     }
 
     private void showTvChannelPicker() {
@@ -417,7 +429,7 @@ public final class OnDemandActivity extends Activity {
             TextView number = text(this, Integer.toString(i), 18, YELLOW);
             number.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             row.addView(number, new LinearLayout.LayoutParams(dp(this, 48), -2));
-            TextView name = text(this, station == null ? "24/7 TV Channel" : station, 19, WHITE);
+            TextView name = text(this, tvChannelName(station), 19, WHITE);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
@@ -428,6 +440,11 @@ public final class OnDemandActivity extends Activity {
             row.setOnClickListener(view -> {
                 picker.dismiss();
                 if (tvSource != null && !Objects.equals(station, tvSource.term)) playRandom(station);
+            });
+            if (station != null) row.setOnLongClickListener(view -> {
+                picker.dismiss();
+                renameTvChannel(station);
+                return true;
             });
             LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-1, dp(this, 40));
             slot.bottomMargin = dp(this, 3);
@@ -452,7 +469,7 @@ public final class OnDemandActivity extends Activity {
             }
         });
         if (term != null) row.setOnLongClickListener(view -> {
-            confirmRemoval(term);
+            renameTvChannel(term);
             return true;
         });
         appendRow(row);
@@ -493,6 +510,63 @@ public final class OnDemandActivity extends Activity {
             return false;
         });
         panel.addView(action(this, "Search", submit));
+        showTextInput(dialog, panel, input);
+    }
+
+    private void renameTvChannel(String original) {
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Rename Channel");
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setTextSize(22);
+        input.setTextColor(WHITE);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setText(tvChannelName(original));
+        input.selectAll();
+        panel.addView(input);
+        Runnable rename = () -> {
+            String term = input.getText().toString().trim().replaceAll("\\s+", " ");
+            if (term.isEmpty()) {
+                input.setError("Enter a channel name");
+                return;
+            }
+            if (!original.replaceAll("\\s+", " ").equalsIgnoreCase(term) && isSaved(term)) {
+                input.setError("A channel with that name already exists");
+                return;
+            }
+            int index = saved.indexOf(original);
+            if (index < 0) {
+                dialog.dismiss();
+                return;
+            }
+            saved.set(index, term);
+            persistSaved();
+            dialog.dismiss();
+            if (fullscreen) {
+                if (tvSource != null && Objects.equals(tvSource.term, original) && !Objects.equals(original, term)) {
+                    playRandom(term);
+                }
+            } else {
+                showRandomMenu(term);
+            }
+        };
+        input.setOnEditorActionListener((view, id, event) -> {
+            if (id == EditorInfo.IME_ACTION_DONE) {
+                rename.run();
+                return true;
+            }
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_UP) rename.run();
+                return true;
+            }
+            return false;
+        });
+        panel.addView(action(this, "Save Name", rename));
+        showTextInput(dialog, panel, input);
+    }
+
+    private void showTextInput(Dialog dialog, LinearLayout panel, EditText input) {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         showDialog(dialog, panel);
@@ -1140,15 +1214,24 @@ public final class OnDemandActivity extends Activity {
         }
     }
 
-    private void showWelcome(boolean animate) {
+    private void showHomePreview() {
         welcomeEnabled = true;
-        welcomeReady = false;
-        welcomeOverlay = new WelcomeOverlay(this, animate);
-        welcomeOverlay.whenReady(() -> {
-            welcomeReady = true;
-            ensureWelcomePlaying();
-        });
-        preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout logo = column(this);
+        logo.setGravity(Gravity.CENTER);
+        logo.setPadding(dp(this, 8), dp(this, 3), dp(this, 8), dp(this, 3));
+        logo.setBackground(surface(this, 0xea102951, BORDER));
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        TextView youtube = text(this, "YouTube", 16, WHITE);
+        youtube.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+        logo.addView(youtube);
+        TextView onDemand = text(this, "ON DEMAND", 8, YELLOW);
+        onDemand.setLetterSpacing(0.15f);
+        logo.addView(onDemand);
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        corner.setMarginEnd(dp(this, 8));
+        corner.bottomMargin = dp(this, 8);
+        previewLogo = logo;
+        preview.addView(logo, corner);
         if (active) loadWelcomePage();
     }
 
@@ -1168,7 +1251,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void ensureWelcomePlaying() {
-        if (!active || !welcomeEnabled || !welcomeReady || welcomePlayer != null) return;
+        if (!active || !welcomeEnabled || welcomePlayer != null) return;
         if (welcomeQueue.isEmpty()) {
             loadWelcomePage();
         } else {
@@ -1228,9 +1311,9 @@ public final class OnDemandActivity extends Activity {
         welcomeRequest = null;
         releaseWelcomePlayer();
         welcomeQueue.clear();
-        if (welcomeOverlay != null) {
-            preview.removeView(welcomeOverlay);
-            welcomeOverlay = null;
+        if (previewLogo != null) {
+            preview.removeView(previewLogo);
+            previewLogo = null;
         }
     }
 
@@ -1396,17 +1479,17 @@ public final class OnDemandActivity extends Activity {
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
         ImageView image = new ImageView(this);
-        boolean collection = isCollectionList();
-        image.setScaleType(collection ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        boolean fillVideoFrame = section == Section.CHANNEL || section == Section.PLAYLIST;
+        image.setScaleType(fillVideoFrame ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
         image.setClipToOutline(true);
         image.setBackground(surface(this, DARK, BORDER));
-        LinearLayout.LayoutParams imageLayout = new LinearLayout.LayoutParams(dp(this, 112), dp(this, 63));
+        LinearLayout.LayoutParams imageLayout = new LinearLayout.LayoutParams(dp(this, avatar ? 63 : 112), dp(this, 63));
         imageLayout.setMarginStart(dp(this, 10));
         row.addView(image, imageLayout);
         int placeholder = avatar ? R.drawable.ondemand_profile : R.drawable.ondemand_banner;
         RequestBuilder<Drawable> artworkRequest =
                 Glide.with(this).load(artwork).dontAnimate().placeholder(placeholder).error(placeholder);
-        if (collection) artworkRequest.centerCrop().into(image);
+        if (fillVideoFrame) artworkRequest.centerCrop().into(image);
         else artworkRequest.fitCenter().into(image);
         row.setTag(image);
         row.setOnFocusChangeListener((view, selected) -> {
@@ -1576,7 +1659,6 @@ public final class OnDemandActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         active = true;
-        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(true);
         if (player != null) player.resume();
         if (welcomePlayer != null) {
             welcomePlayer.resume();
@@ -1590,7 +1672,6 @@ public final class OnDemandActivity extends Activity {
 
     @Override protected void onStop() {
         active = false;
-        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(false);
         screen.removeCallbacks(retryWelcome);
         if (welcomePlayer != null) welcomePlayer.suspend();
         if (player != null) player.suspend();
