@@ -13,6 +13,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -67,6 +68,12 @@ final class DemandPlayer extends FrameLayout {
     private final TextView autoplayButton;
     private boolean autoplay = true;
     private boolean endless;
+    private Runnable channelPicker;
+    private boolean selectHeld;
+    private final Runnable openChannelPicker = () -> {
+        selectHeld = true;
+        if (channelPicker != null) channelPicker.run();
+    };
     private boolean freshRandomOnAdvance;
     private boolean ambient;
     private boolean manualAdvance;
@@ -401,7 +408,12 @@ final class DemandPlayer extends FrameLayout {
         index -= removeCount;
     }
 
+    void setChannelPicker(Runnable picker) {
+        channelPicker = picker;
+    }
+
     void setFullscreen(boolean expanded) {
+        removeCallbacks(openChannelPicker);
         fullscreen = expanded;
         setFocusable(expanded);
         setDescendantFocusability(expanded ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
@@ -776,6 +788,8 @@ final class DemandPlayer extends FrameLayout {
     }
 
     boolean dismissOverlay() {
+        removeCallbacks(openChannelPicker);
+        selectHeld = true;
         if (menu != null) {
             menu.dismiss();
             return true;
@@ -796,16 +810,13 @@ final class DemandPlayer extends FrameLayout {
             boolean timelineVisible = controls.getVisibility() == VISIBLE;
             boolean shortcutsVisible = shortcuts.getVisibility() == VISIBLE;
             View focused = findFocus();
-            if (key == KeyEvent.KEYCODE_DPAD_UP) {
-                if (down && event.getRepeatCount() == 0 && !timelineVisible) {
+            if (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down && event.getRepeatCount() == 0) {
+                    removeCallbacks(openChannelPicker);
+                    selectHeld = true;
                     if (shortcutsVisible) hideShortcuts();
-                    else showShortcuts();
-                }
-                return true;
-            }
-            if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (down && event.getRepeatCount() == 0 && !shortcutsVisible) {
-                    if (timelineVisible) hideControls();
+                    else if (timelineVisible) hideControls();
+                    else if (key == KeyEvent.KEYCODE_DPAD_UP) showShortcuts();
                     else {
                         keepControlsOpen = true;
                         showControls();
@@ -821,8 +832,24 @@ final class DemandPlayer extends FrameLayout {
                 }
                 return true;
             }
-            if (!shortcutsVisible && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
-                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER) && (!timelineVisible || focused == timeline || focused == play)) {
+            boolean select = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+            boolean controlsClick = focused != null && (shortcutsVisible || focused == retry);
+            if (select && endless && channelPicker != null) {
+                if (down && event.getRepeatCount() == 0) {
+                    selectHeld = false;
+                    removeCallbacks(openChannelPicker);
+                    postDelayed(openChannelPicker, ViewConfiguration.getLongPressTimeout());
+                } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                    removeCallbacks(openChannelPicker);
+                    if (!selectHeld && !event.isCanceled()) {
+                        if (controlsClick) focused.performClick();
+                        else toggle();
+                    }
+                }
+                return true;
+            }
+            if (select && !controlsClick && (!timelineVisible || focused == timeline || focused == play)) {
                 if (down && event.getRepeatCount() == 0) toggle();
                 return true;
             }
@@ -927,6 +954,8 @@ final class DemandPlayer extends FrameLayout {
     }
 
     void suspend() {
+        removeCallbacks(openChannelPicker);
+        selectHeld = true;
         suspended = true;
         resumePlaying = player.getPlayWhenReady();
         player.setPlayWhenReady(false);
@@ -940,6 +969,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     void release() {
+        removeCallbacks(openChannelPicker);
         removeCallbacks(hideInactiveControls);
         released = true;
         removeCallbacks(ticker);

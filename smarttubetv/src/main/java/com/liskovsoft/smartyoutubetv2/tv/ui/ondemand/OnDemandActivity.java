@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -25,6 +26,7 @@ import android.widget.TextClock;
 import android.widget.TextView;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestBuilder;
 import com.liskovsoft.mediaserviceinterfaces.ContentService;
 import com.liskovsoft.mediaserviceinterfaces.SignInService;
 import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
@@ -48,6 +50,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.TimeZone;
 import java.util.Set;
 import java.util.Random;
@@ -68,10 +71,18 @@ public final class OnDemandActivity extends Activity {
     private final Random random = new Random();
     private final Set<String> recentDiscoveryIds = new LinkedHashSet<>();
     private List<Video> randomQueue;
-    private String randomTerm;
-    private final ArrayDeque<MediaGroup> randomSearchPages = new ArrayDeque<>();
-    private final Set<String> randomSearchKeys = new HashSet<>();
-    private boolean randomSearchStarted;
+    private TvSource tvSource;
+
+    private static final class TvSource {
+        final String term;
+        final ArrayDeque<MediaGroup> pages = new ArrayDeque<>();
+        final Set<String> pageKeys = new HashSet<>();
+        boolean started;
+
+        TvSource(String term) {
+            this.term = term;
+        }
+    }
     private Disposable randomPageRequest;
     private final List<Video> welcomeQueue = new ArrayList<>();
     private Disposable welcomeRequest;
@@ -290,7 +301,7 @@ public final class OnDemandActivity extends Activity {
         duration.setText("Duration  ·  " + SearchFilters.DURATIONS[filters.duration]);
         date.setText("Upload Date  ·  " + SearchFilters.DATES[filters.date]);
         priority.setText("Prioritize  ·  " + SearchFilters.PRIORITIES[filters.priority]);
-        save.setText(isSaved(query) ? "Saved to Random" : "Save to Random");
+        save.setText(isSaved(query) ? "Saved to YouTube TV" : "Save to YouTube TV");
     }
 
     private void chooseDuration() {
@@ -341,9 +352,9 @@ public final class OnDemandActivity extends Activity {
         videos = new ArrayList<>();
         pages.clear();
         homeSearch = homeRow("Search", null, () -> openSearch(""));
-        homeChannels = homeRow("Channels", null, () -> openLibrary(Section.CHANNELS));
+        homeChannels = homeRow("Streaming", null, () -> openLibrary(Section.CHANNELS));
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
-        homeRandom = homeRow("Random", null, () -> showRandomMenu(null));
+        homeRandom = homeRow("YouTube TV", null, () -> showRandomMenu(null));
         homeSearch.requestFocus();
         if (active && !welcomeEnabled) showWelcome(false);
     }
@@ -353,18 +364,80 @@ public final class OnDemandActivity extends Activity {
         section = Section.RANDOM;
         query = null;
         randomSelection = null;
-        heading.setText("Random");
+        heading.setText("YouTube TV");
         status.setText("");
         pageAction.setVisibility(View.GONE);
         updateActions();
         clearRows();
         scroll.scrollTo(0, 0);
-        View target = homeRow("All Videos", null, () -> playRandom(null));
-        for (String term : saved) {
-            View row = homeRow(term, term, () -> playRandom(term));
-            if (term.equals(selected)) target = row;
+        View target = null;
+        List<String> stations = tvChannels();
+        for (int number = 0; number < stations.size(); number++) {
+            String term = stations.get(number);
+            View row = homeRow(tvChannelLabel(number, term), term, () -> playRandom(term));
+            if (Objects.equals(term, selected)) target = row;
         }
+        if (target == null) target = rows.getChildAt(0);
         target.requestFocus();
+    }
+
+    private List<String> tvChannels() {
+        List<String> stations = new ArrayList<>(saved);
+        Collections.sort(stations, channelNames::compare);
+        stations.add(0, null);
+        return stations;
+    }
+
+    private String tvChannelLabel(int number, String term) {
+        return number + " - " + (term == null ? "24/7 TV Channel" : term);
+    }
+
+    private void showTvChannelPicker() {
+        if (!fullscreen || tvSource == null || choosingRandom || browserDialog != null) return;
+        List<String> stations = tvChannels();
+        int tuned = stations.indexOf(tvSource.term);
+        Dialog picker = dialog(this);
+        LinearLayout panel = dialogPanel(this, "YouTube TV");
+        TextView guide = text(this, "CH      CHANNEL", 13, YELLOW);
+        guide.setTypeface(Typeface.MONOSPACE);
+        guide.setPadding(dp(this, 10), 0, 0, dp(this, 7));
+        panel.addView(guide);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        LinearLayout listings = column(this);
+        scroll.addView(listings);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        View focus = null;
+        for (int i = 0; i < stations.size(); i++) {
+            String station = stations.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(this, 10), 0, dp(this, 10), 0);
+            focusSurface(row, true);
+            TextView number = text(this, Integer.toString(i), 18, YELLOW);
+            number.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            row.addView(number, new LinearLayout.LayoutParams(dp(this, 48), -2));
+            TextView name = text(this, station == null ? "24/7 TV Channel" : station, 19, WHITE);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnFocusChangeListener((view, focused) -> {
+                number.setTextColor(focused ? DARK : YELLOW);
+                name.setTextColor(focused ? DARK : WHITE);
+            });
+            row.setOnClickListener(view -> {
+                picker.dismiss();
+                if (tvSource != null && !Objects.equals(station, tvSource.term)) playRandom(station);
+            });
+            LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-1, dp(this, 40));
+            slot.bottomMargin = dp(this, 3);
+            listings.addView(row, slot);
+            if (focus == null || i == tuned) focus = row;
+        }
+        showDialog(picker, panel);
+        int maxHeight = screen.getHeight() - dp(this, 48);
+        picker.getWindow().setLayout(dp(this, 440), Math.min(maxHeight, dp(this, 84 + stations.size() * 43)));
+        if (focus != null) focus.requestFocus();
     }
 
     private View homeRow(String label, String term, Runnable click) {
@@ -662,7 +735,7 @@ public final class OnDemandActivity extends Activity {
         }
         section = destination;
         query = null;
-        resetListing(destination == Section.CHANNELS ? "Channels" : "Playlists", 0);
+        resetListing(destination == Section.CHANNELS ? "Streaming" : "Playlists", 0);
     }
 
     private void openChannel(String id, MediaItem item, String videoId, String name) {
@@ -896,12 +969,13 @@ public final class OnDemandActivity extends Activity {
         if (choosingRandom) return;
         choosingRandom = true;
         status.setText("Finding a random video…");
-        clearRandomQueue();
-        randomTerm = term;
-        request = randomBatch(new HashSet<>(recentDiscoveryIds)).subscribe(candidates -> {
+        TvSource source = new TvSource(term);
+        request = randomBatch(source, new HashSet<>(recentDiscoveryIds)).subscribe(candidates -> {
             choosingRandom = false;
             status.setText("");
             rememberDiscovery(candidates);
+            clearRandomQueue();
+            tvSource = source;
             randomQueue = candidates;
             openVideo(candidates, 0);
         }, error -> {
@@ -914,7 +988,7 @@ public final class OnDemandActivity extends Activity {
 
     private void loadRandomPage(List<Video> queue) {
         if (randomPageRequest != null && !randomPageRequest.isDisposed()) return;
-        randomPageRequest = randomBatch(recentVideos(queue)).subscribe(candidates -> {
+        randomPageRequest = randomBatch(tvSource, recentVideos(queue)).subscribe(candidates -> {
             if (randomQueue != queue || player == null) return;
             rememberDiscovery(candidates);
             queue.addAll(candidates);
@@ -932,48 +1006,45 @@ public final class OnDemandActivity extends Activity {
         if (randomPageRequest != null) randomPageRequest.dispose();
         randomPageRequest = null;
         randomQueue = null;
-        randomTerm = null;
-        randomSearchPages.clear();
-        randomSearchKeys.clear();
-        randomSearchStarted = false;
+        tvSource = null;
     }
 
-    private Observable<List<Video>> randomBatch(Set<String> excluded) {
-        if (randomTerm == null) return allVideosPick(excluded);
+    private Observable<List<Video>> randomBatch(TvSource source, Set<String> excluded) {
+        if (source.term == null) return allVideosPick(excluded);
         ContentService service = YouTubeServiceManager.instance().getContentService();
-        String term = randomTerm;
-        if (!randomSearchStarted) {
+        String term = source.term;
+        if (!source.started) {
             return onScreen(service.getSearchObserve(term, SearchOptions.TYPE_VIDEO)).take(1)
                     .flatMap(groups -> {
-                        randomSearchStarted = true;
-                        return savedRandomCandidates(service, groups, excluded, 4);
+                        source.started = true;
+                        return savedRandomCandidates(source, service, groups, excluded, 4);
                     });
         }
-        return nextSavedRandomPage(service, excluded, 4);
+        return nextSavedRandomPage(source, service, excluded, 4);
     }
 
-    private Observable<List<Video>> nextSavedRandomPage(ContentService service, Set<String> excluded, int budget) {
-        if (budget == 0 || randomSearchPages.isEmpty()) return Observable.empty();
-        MediaGroup previous = randomSearchPages.peekFirst();
+    private Observable<List<Video>> nextSavedRandomPage(TvSource source, ContentService service, Set<String> excluded, int budget) {
+        if (budget == 0 || source.pages.isEmpty()) return Observable.empty();
+        MediaGroup previous = source.pages.peekFirst();
         return onScreen(service.continueGroupObserve(previous)).take(1)
                 .map(Collections::singletonList).defaultIfEmpty(Collections.emptyList())
                 .flatMap(groups -> {
-                    randomSearchPages.removeFirst();
-                    return savedRandomCandidates(service, groups, excluded, budget - 1);
+                    source.pages.removeFirst();
+                    return savedRandomCandidates(source, service, groups, excluded, budget - 1);
                 });
     }
 
-    private Observable<List<Video>> savedRandomCandidates(ContentService service, List<MediaGroup> groups,
+    private Observable<List<Video>> savedRandomCandidates(TvSource source, ContentService service, List<MediaGroup> groups,
                                                            Set<String> excluded, int budget) {
         Set<String> ids = new HashSet<>(excluded);
         List<Video> candidates = new ArrayList<>();
         for (MediaGroup group : groups) {
             if (group == null) continue;
             String next = group.getNextPageKey();
-            if (!TextUtils.isEmpty(next) && randomSearchKeys.add(next)) randomSearchPages.addLast(group);
+            if (!TextUtils.isEmpty(next) && source.pageKeys.add(next)) source.pages.addLast(group);
             collectCandidates(group, ids, candidates, false);
         }
-        if (candidates.isEmpty()) return nextSavedRandomPage(service, excluded, budget);
+        if (candidates.isEmpty()) return nextSavedRandomPage(source, service, excluded, budget);
         Collections.shuffle(candidates, random);
         return Observable.just(candidates);
     }
@@ -1165,7 +1236,13 @@ public final class OnDemandActivity extends Activity {
 
     private void randomUnavailable() {
         choosingRandom = false;
-        status.setText("Couldn’t find more videos for this option. Try again.");
+        String message = "Couldn’t find videos for this channel.";
+        if (fullscreen && browserDialog == null) {
+            browserDialog = choices(this, message, new CharSequence[]{"Close"}, 0,
+                    ignored -> {}, () -> browserDialog = null);
+        } else {
+            status.setText(message);
+        }
     }
 
     private void cancelRandom() {
@@ -1319,14 +1396,18 @@ public final class OnDemandActivity extends Activity {
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
         ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        boolean collection = isCollectionList();
+        image.setScaleType(collection ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        image.setClipToOutline(true);
         image.setBackground(surface(this, DARK, BORDER));
-        LinearLayout.LayoutParams imageLayout = new LinearLayout.LayoutParams(dp(this, avatar ? 63 : 112), dp(this, 63));
+        LinearLayout.LayoutParams imageLayout = new LinearLayout.LayoutParams(dp(this, 112), dp(this, 63));
         imageLayout.setMarginStart(dp(this, 10));
         row.addView(image, imageLayout);
         int placeholder = avatar ? R.drawable.ondemand_profile : R.drawable.ondemand_banner;
-        Glide.with(this).load(artwork).fitCenter().dontAnimate()
-                .placeholder(placeholder).error(placeholder).into(image);
+        RequestBuilder<Drawable> artworkRequest =
+                Glide.with(this).load(artwork).dontAnimate().placeholder(placeholder).error(placeholder);
+        if (collection) artworkRequest.centerCrop().into(image);
+        else artworkRequest.fitCenter().into(image);
         row.setTag(image);
         row.setOnFocusChangeListener((view, selected) -> {
             title.setTextColor(selected ? DARK : WHITE);
@@ -1372,12 +1453,13 @@ public final class OnDemandActivity extends Activity {
         try {
             if (player == null) {
                 player = new DemandPlayer(this, this::requestNextPage);
+                player.setChannelPicker(this::showTvChannelPicker);
                 screen.addView(player, new FrameLayout.LayoutParams(-1, -1));
             }
             expandPlayer();
             if (!sameVideo) {
                 boolean randomPlayback = queue == randomQueue;
-                player.open(queue, index, randomPlayback, randomPlayback && randomTerm == null);
+                player.open(queue, index, randomPlayback, randomPlayback && tvSource.term == null);
             }
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Could not start playback", error);
@@ -1471,7 +1553,9 @@ public final class OnDemandActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (fullscreen) {
-            if (!player.dismissOverlay()) dockPlayer();
+            if (choosingRandom) {
+                cancelRandom();
+            } else if (!player.dismissOverlay()) dockPlayer();
         } else if (parentPage != null) {
             restoreParent();
         } else if (section == Section.SEARCH) {
