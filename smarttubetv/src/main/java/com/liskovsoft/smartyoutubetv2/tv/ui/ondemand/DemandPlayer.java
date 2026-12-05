@@ -23,7 +23,9 @@ import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.PlayerView;
+import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.PlaybackStreams;
@@ -39,12 +41,16 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
+import io.reactivex.Observable;
 import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.Disposable;
+import io.reactivex.schedulers.Schedulers;
 
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
@@ -85,6 +91,7 @@ final class DemandPlayer extends FrameLayout {
     private int index;
     private Video video;
     private Disposable request;
+    private Disposable dateRequest;
     private Dialog menu;
     private boolean fullscreen;
     private boolean loading;
@@ -141,10 +148,12 @@ final class DemandPlayer extends FrameLayout {
 
         controls = column(activity);
         controls.setBackground(surface(activity, DARK, BORDER));
-        int pad = dp(activity, 16);
-        controls.setPadding(pad, dp(activity, 12), pad, dp(activity, 12));
-        LayoutParams overlay = new LayoutParams(-1, -2, Gravity.BOTTOM);
-        overlay.setMargins(dp(activity, 36), 0, dp(activity, 36), dp(activity, 24));
+        int pad = dp(activity, 10);
+        controls.setPadding(pad, dp(activity, 6), pad, dp(activity, 6));
+        int availableWidth = getResources().getDisplayMetrics().widthPixels - dp(activity, 48);
+        int cardWidth = Math.min(dp(activity, 520), availableWidth);
+        LayoutParams overlay = new LayoutParams(cardWidth, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        overlay.bottomMargin = dp(activity, 18);
         addView(controls, overlay);
 
         LinearLayout header = new LinearLayout(activity);
@@ -152,7 +161,8 @@ final class DemandPlayer extends FrameLayout {
         controls.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout videoInfo = column(activity);
         header.addView(videoInfo, new LinearLayout.LayoutParams(0, -2, 1));
-        title = text(activity, "", 23, WHITE);
+        title = text(activity, "", 18, WHITE);
+        title.setIncludeFontPadding(false);
         title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -163,10 +173,12 @@ final class DemandPlayer extends FrameLayout {
         status.setMaxLines(2);
         status.setMaxWidth(dp(activity, 165));
         status.setPadding(dp(activity, 12), 0, 0, 0);
-        durationTime = text(activity, "", 14, MUTED);
+        durationTime = text(activity, "", 13, MUTED);
+        durationTime.setIncludeFontPadding(false);
         metadata.addView(durationTime);
-        releaseDate = text(activity, "", 14, MUTED);
-        releaseDate.setPadding(dp(activity, 10), 0, 0, 0);
+        releaseDate = text(activity, "", 13, MUTED);
+        releaseDate.setIncludeFontPadding(false);
+        releaseDate.setPadding(dp(activity, 6), 0, 0, 0);
         releaseDate.setSingleLine(true);
         releaseDate.setEllipsize(TextUtils.TruncateAt.END);
         releaseDate.setMaxWidth(dp(activity, 180));
@@ -175,13 +187,13 @@ final class DemandPlayer extends FrameLayout {
 
         LinearLayout progress = new LinearLayout(activity);
         progress.setGravity(Gravity.CENTER_VERTICAL);
-        progress.setPadding(0, dp(activity, 2), 0, dp(activity, 5));
+        progress.setPadding(0, dp(activity, 3), 0, dp(activity, 3));
         controls.addView(progress, new LinearLayout.LayoutParams(-1, -2));
         play = action(activity, "", this::toggle);
-        play.setMinHeight(dp(activity, 36));
-        play.setPadding(dp(activity, 14), 0, 0, 0);
+        play.setMinHeight(dp(activity, 28));
+        play.setPadding(dp(activity, 8), 0, 0, 0);
         play.setId(View.generateViewId());
-        progress.addView(play, new LinearLayout.LayoutParams(dp(activity, 52), -2));
+        progress.addView(play, new LinearLayout.LayoutParams(dp(activity, 38), dp(activity, 28)));
         timeline = (SeekBar) activity.getLayoutInflater().inflate(R.layout.ondemand_timeline, progress, false);
         timeline.setMax(1000);
         timeline.setFocusable(true);
@@ -205,10 +217,10 @@ final class DemandPlayer extends FrameLayout {
                 if (user) scrub(position);
             }
         });
-        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 38), 1));
-        elapsedTime = text(activity, "", 15, MUTED);
+        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 28), 1));
+        elapsedTime = text(activity, "", 13, MUTED);
         elapsedTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        progress.addView(elapsedTime, new LinearLayout.LayoutParams(dp(activity, 70), -2));
+        progress.addView(elapsedTime, new LinearLayout.LayoutParams(dp(activity, 52), -2));
         play.setNextFocusRightId(timeline.getId());
 
         LinearLayout settings = new LinearLayout(activity);
@@ -328,8 +340,8 @@ final class DemandPlayer extends FrameLayout {
     private GradientDrawable timelineLayer(int color) {
         GradientDrawable layer = new GradientDrawable();
         layer.setColor(color);
-        layer.setCornerRadius(dp(activity, 9));
-        layer.setSize(dp(activity, 1), dp(activity, 14));
+        layer.setCornerRadius(dp(activity, 5));
+        layer.setSize(dp(activity, 1), dp(activity, 10));
         return layer;
     }
 
@@ -337,7 +349,7 @@ final class DemandPlayer extends FrameLayout {
         TextView button = button(row, label, action);
         button.setId(View.generateViewId());
         Drawable glyph = activity.getDrawable(icon).mutate();
-        glyph.setBounds(0, 0, dp(activity, 16), dp(activity, 16));
+        glyph.setBounds(0, 0, dp(activity, 14), dp(activity, 14));
         glyph.setTintList(button.getTextColors());
         button.setCompoundDrawablesRelative(glyph, null, null, null);
         button.setCompoundDrawablePadding(dp(activity, 4));
@@ -347,11 +359,11 @@ final class DemandPlayer extends FrameLayout {
 
     private TextView button(LinearLayout row, String label, Runnable action) {
         TextView button = action(activity, label, action);
-        button.setTextSize(13);
+        button.setTextSize(12);
         button.setSingleLine(true);
-        button.setMinHeight(dp(activity, 32));
-        button.setPadding(dp(activity, 6), 0, dp(activity, 6), 0);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(activity, 32));
+        button.setMinHeight(dp(activity, 28));
+        button.setPadding(dp(activity, 5), 0, dp(activity, 5), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(activity, 28));
         params.setMargins(dp(activity, 2), 0, dp(activity, 2), 0);
         row.addView(button, params);
         return button;
@@ -440,7 +452,8 @@ final class DemandPlayer extends FrameLayout {
 
     private void load(int position, long start, boolean recovering) {
         if (request != null) request.dispose();
-        loadGeneration++;
+        if (dateRequest != null) dateRequest.dispose();
+        int generation = ++loadGeneration;
         index = position;
         video = queue.get(index).copy();
         retryAt = start;
@@ -474,27 +487,27 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(shouldPlay);
         if (!recovering) {
             title.setText(video.getTitle());
-            String date = video.mediaItem == null ? null : video.mediaItem.getProductionDate();
-            releaseDate.setText(date);
+            showReleaseDate(listingReleaseDate(video.mediaItem));
         }
         refresh();
 
         try {
             ServiceManager service = YouTubeServiceManager.instance();
             service.allowRestrictedVideos(!GeneralData.instance(activity).isChildModeEnabled());
-            request = service.getMediaItemService().getFormatInfoObserve(video.videoId)
+            MediaItemService mediaItems = service.getMediaItemService();
+            request = mediaItems.getFormatInfoObserve(video.videoId)
                     .timeout(25, TimeUnit.SECONDS)
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe(format -> {
+                        String uploaded;
                         try {
                             if (ambient && format.isLive()) {
                                 loading = false;
                                 finishVideo();
                                 return;
                             }
-                            if (!TextUtils.isEmpty(format.getUploadDate())) {
-                                releaseDate.setText(format.getUploadDate());
-                            }
+                            uploaded = format.getUploadDate();
+                            if (hasReleaseDate(uploaded)) showReleaseDate(uploaded);
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();
@@ -506,11 +519,43 @@ final class DemandPlayer extends FrameLayout {
                             refresh();
                         } catch (RuntimeException | LinkageError error) {
                             loadFailed(error);
+                            return;
+                        }
+                        if (!ambient && !hasReleaseDate(uploaded)) {
+                            fetchReleaseDate(mediaItems, video.videoId, generation);
                         }
                     }, this::loadFailed);
         } catch (RuntimeException | LinkageError error) {
             loadFailed(error);
         }
+    }
+
+    private String listingReleaseDate(MediaItem item) {
+        if (item == null) return null;
+        long published = item.getPublishedDate();
+        if (published > 0) return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(published));
+        return item.getProductionDate();
+    }
+
+    private boolean hasReleaseDate(String date) {
+        return date != null && !date.trim().isEmpty();
+    }
+
+    private void showReleaseDate(String date) {
+        releaseDate.setText(hasReleaseDate(date) ? "·  " + date.trim() : "·  Release date unavailable");
+    }
+
+    private void fetchReleaseDate(MediaItemService service, String videoId, int generation) {
+        dateRequest = Observable.defer(() -> service.getMetadataObserve(videoId))
+                .subscribeOn(Schedulers.io())
+                .timeout(10, TimeUnit.SECONDS)
+                .take(1)
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(metadata -> {
+                    if (released || generation != loadGeneration) return;
+                    String date = metadata.getPublishedDate();
+                    if (hasReleaseDate(date)) showReleaseDate(date);
+                }, error -> Log.d(TAG, "Could not load video release date", error));
     }
 
     private void loadFailed(Throwable error) {
@@ -852,6 +897,7 @@ final class DemandPlayer extends FrameLayout {
         released = true;
         removeCallbacks(ticker);
         if (request != null) request.dispose();
+        if (dateRequest != null) dateRequest.dispose();
         if (menu != null) {
             menu.setOnDismissListener(null);
             menu.dismiss();
