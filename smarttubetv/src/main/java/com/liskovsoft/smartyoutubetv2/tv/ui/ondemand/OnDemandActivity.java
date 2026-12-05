@@ -5,6 +5,8 @@ import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.InputType;
@@ -527,58 +529,69 @@ public final class OnDemandActivity extends Activity {
 
     private void showTvChannelPicker() {
         if (!fullscreen || tvSource == null || choosingRandom || browserDialog != null) return;
+        final int background = 0xff06100b;
+        final int phosphor = 0xff9affb0;
+        final int muted = 0xff77b98b;
+        final int line = 0xff39754b;
         List<String> stations = tvChannels();
         int tuned = stations.indexOf(tvSource.term);
         Dialog picker = dialog(this);
-        LinearLayout panel = dialogPanel(this, "YouTube TV");
-        panel.setBackground(surface(this, DARK, YELLOW));
-        LinearLayout banner = new LinearLayout(this);
-        banner.setGravity(Gravity.CENTER_VERTICAL);
-        banner.setBackground(surface(this, ROW, BORDER));
-        int guidePadding = dp(this, 10);
-        banner.setPadding(guidePadding, dp(this, 6), guidePadding, dp(this, 6));
-        TextView tunedChannel = text(this, tuned < 0 ? "ON AIR" : String.format(Locale.ROOT, "CH %02d", tuned), 17, YELLOW);
-        tunedChannel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        banner.addView(tunedChannel, new LinearLayout.LayoutParams(dp(this, 96), -2));
-        TextView now = text(this, tvChannelName(tvSource.term), 18, WHITE);
-        now.setSingleLine(true);
-        now.setEllipsize(TextUtils.TruncateAt.END);
-        banner.addView(now, new LinearLayout.LayoutParams(0, -2, 1));
-        panel.addView(banner, new LinearLayout.LayoutParams(-1, -2));
-        TextView guide = text(this, "CH        CHANNEL", 13, YELLOW);
-        guide.setTypeface(Typeface.MONOSPACE);
-        guide.setPadding(guidePadding, dp(this, 6), 0, dp(this, 4));
-        panel.addView(guide);
+        LinearLayout panel = column(this);
+        panel.setBackground(crtSurface(background, phosphor));
+        int inset = dp(this, 14);
+        panel.setPadding(inset, dp(this, 10), inset, dp(this, 10));
+
+        TextView title = crtText("YOUTUBE TV  /  CHANNEL SELECT", 19, phosphor);
+        panel.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        String currentChannel = tuned < 0 ? "ON AIR" : String.format(Locale.ROOT, "ON AIR  CH %02d", tuned);
+        TextView now = crtText(currentChannel, 15, phosphor);
+        now.setPadding(0, dp(this, 4), 0, dp(this, 8));
+        panel.addView(now, new LinearLayout.LayoutParams(-1, -2));
+        View topRule = new View(this);
+        topRule.setBackgroundColor(line);
+        panel.addView(topRule, new LinearLayout.LayoutParams(-1, dp(this, 1)));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
+        scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        scroll.setScrollbarFadingEnabled(false);
         LinearLayout listings = column(this);
-        scroll.addView(listings);
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView remoteHint = text(this, "OK Tune     Hold OK Edit     Back Close", 13, MUTED);
-        remoteHint.setTypeface(Typeface.MONOSPACE);
-        remoteHint.setPadding(guidePadding, dp(this, 6), 0, 0);
-        panel.addView(remoteHint);
+        scroll.addView(listings, new ScrollView.LayoutParams(-1, -2));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+
+        View bottomRule = new View(this);
+        bottomRule.setBackgroundColor(line);
+        panel.addView(bottomRule, new LinearLayout.LayoutParams(-1, dp(this, 1)));
+        TextView remoteHint = crtText("OK Tune   ·   Hold OK Edit   ·   Back Close", 13, muted);
+        remoteHint.setPadding(0, dp(this, 7), 0, 0);
+        panel.addView(remoteHint, new LinearLayout.LayoutParams(-1, -2));
+
         View focus = null;
         for (int i = 0; i < stations.size(); i++) {
             String station = stations.get(i);
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(this, 10), 0, dp(this, 10), 0);
-            focusSurface(row, true);
-            TextView number = text(this, String.format(Locale.ROOT, "%02d", i), 18, YELLOW);
-            number.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            row.addView(number, new LinearLayout.LayoutParams(dp(this, 48), -2));
-            TextView name = text(this, tvChannelName(station), 19, WHITE);
-            name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.END);
+            row.setMinimumHeight(dp(this, 42));
+            row.setPadding(dp(this, 8), dp(this, 5), dp(this, 12), dp(this, 5));
+            StateListDrawable rowSurface = new StateListDrawable();
+            rowSurface.addState(new int[]{android.R.attr.state_focused}, crtSurface(phosphor, phosphor));
+            rowSurface.addState(new int[]{}, crtSurface(i % 2 == 0 ? background : 0xff101e14, 0));
+            row.setBackground(rowSurface);
+            row.setFocusable(true);
+
+            TextView number = crtText(String.format(Locale.ROOT, "%02d", i), 17, phosphor);
+            row.addView(number, new LinearLayout.LayoutParams(dp(this, 46), -2));
+            TextView name = crtText(tvChannelName(station), 17, phosphor);
             row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView onAir = text(this, i == tuned ? "ON AIR" : "", 12, YELLOW);
-            onAir.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            row.addView(onAir);
+            TextView onAir = crtText("ON AIR", 13, muted);
+            onAir.setVisibility(i == tuned ? View.VISIBLE : View.GONE);
+            LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(-2, -2);
+            badgeSize.setMarginStart(dp(this, 8));
+            row.addView(onAir, badgeSize);
             row.setOnFocusChangeListener((view, focused) -> {
-                number.setTextColor(focused ? DARK : YELLOW);
-                name.setTextColor(focused ? DARK : WHITE);
-                onAir.setTextColor(focused ? DARK : YELLOW);
+                number.setTextColor(focused ? background : phosphor);
+                name.setTextColor(focused ? background : phosphor);
+                onAir.setTextColor(focused ? background : muted);
             });
             row.setOnClickListener(view -> {
                 picker.dismiss();
@@ -589,16 +602,39 @@ public final class OnDemandActivity extends Activity {
                 editTvChannel(station);
                 return true;
             });
-            LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-1, dp(this, 40));
-            slot.bottomMargin = dp(this, 3);
-            listings.addView(row, slot);
+            listings.addView(row, new LinearLayout.LayoutParams(-1, -2));
             if (focus == null || i == tuned) focus = row;
         }
+
+        int width = Math.min(Math.max(1, screen.getWidth() - dp(this, 32)), dp(this, 620));
+        int maxHeight = Math.max(1, screen.getHeight() - dp(this, 24));
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int height = Math.min(panel.getMeasuredHeight(), maxHeight);
         showDialog(picker, panel);
-        int maxHeight = screen.getHeight() - dp(this, 48);
-        picker.getWindow().setLayout(Math.min(screen.getWidth() - dp(this, 48), dp(this, 510)),
-                Math.min(maxHeight, dp(this, 147 + stations.size() * 43)));
-        if (focus != null) focus.requestFocus();
+        picker.getWindow().setLayout(width, height);
+        View selected = focus;
+        if (selected != null) {
+            selected.requestFocus();
+            scroll.post(() -> {
+                if (picker.isShowing() && selected.hasFocus()) {
+                    selected.requestRectangleOnScreen(new Rect(0, 0, selected.getWidth(), selected.getHeight()), true);
+                }
+            });
+        }
+    }
+
+    private TextView crtText(String label, int size, int color) {
+        TextView view = text(this, label, size, color);
+        view.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        return view;
+    }
+
+    private GradientDrawable crtSurface(int fill, int border) {
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(fill);
+        if (border != 0) surface.setStroke(dp(this, 1), border);
+        return surface;
     }
 
     private View homeRow(String label, String term, Runnable click) {
