@@ -16,9 +16,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.google.android.exoplayer2.Player;
-import com.google.android.exoplayer2.Format;
-import com.google.android.exoplayer2.util.MimeTypes;
-import com.google.android.exoplayer2.trackselection.TrackSelection;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
@@ -33,8 +30,6 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
-import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem;
-import com.liskovsoft.mediaserviceinterfaces.data.MediaFormat;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
@@ -60,15 +55,10 @@ final class DemandPlayer extends FrameLayout {
     private boolean autoplay = true;
     private boolean endless;
     private boolean ambient;
-    private boolean verifiedAudio;
-    private long audioCheckStarted;
-    private int unavailableDiscoveryClips;
-    private boolean allowUntaggedAudio;
     private boolean manualAdvance;
     private boolean awaitingNext;
     private final Activity activity;
     private final PlayerView picture;
-    private final View audioCheckCover;
     private final LinearLayout controls;
     private final TextView title;
     private final TextView status;
@@ -132,10 +122,6 @@ final class DemandPlayer extends FrameLayout {
         picture.setFocusable(false);
         picture.setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         addView(picture, new LayoutParams(-1, -1));
-        audioCheckCover = new View(activity);
-        audioCheckCover.setBackgroundColor(Color.BLACK);
-        audioCheckCover.setVisibility(GONE);
-        addView(audioCheckCover, new LayoutParams(-1, -1));
         previewStatus = text(activity, "", 14, WHITE);
         previewStatus.setBackgroundColor(PANEL);
         previewStatus.setGravity(Gravity.CENTER);
@@ -259,9 +245,6 @@ final class DemandPlayer extends FrameLayout {
             @Override public void onBuffering() { recovery.onBuffering(); }
             @Override public void onSeekEnd() { recovery.onSeekEnd(); }
             @Override public void onPlayEnd() { finishVideo(); }
-            @Override public void onTrackChanged(FormatItem track) {
-                if (endless && track.getType() == FormatItem.TYPE_AUDIO) checkSelectedAudio();
-            }
         });
         engine.setTrackSelector(selector);
         player = initializer.createPlayer(activity, new CustomOverridesRenderersFactory(activity), selector);
@@ -319,12 +302,8 @@ final class DemandPlayer extends FrameLayout {
         } else if (exhausted) {
             awaitingNext = false;
             manualAdvance = false;
-            if (endless && !ambient && !verifiedAudio && playbackEnded) {
-                fail("No more videos with English audio were found.");
-            } else {
-                showControls();
-                refresh();
-            }
+            showControls();
+            refresh();
         }
     }
 
@@ -343,7 +322,6 @@ final class DemandPlayer extends FrameLayout {
     void open(List<Video> videos, int start, boolean continuous) {
         queue = videos;
         endless = continuous;
-        unavailableDiscoveryClips = 0;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
         load(start, 0);
@@ -412,7 +390,6 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void retryManually() {
-        unavailableDiscoveryClips = 0;
         YouTubeServiceManager.instance().invalidateFormatCache();
         load(index, retryAt);
     }
@@ -432,9 +409,6 @@ final class DemandPlayer extends FrameLayout {
         playbackEnded = false;
         awaitingNext = false;
         manualAdvance = false;
-        verifiedAudio = false;
-        audioCheckStarted = 0;
-        allowUntaggedAudio = false;
         playbackError = null;
         recovery.onEngineReleased();
         if (!recovering) recovery.onNewVideo(video);
@@ -453,8 +427,6 @@ final class DemandPlayer extends FrameLayout {
         engine.selectFormat(data.getFormat(FormatItem.TYPE_AUDIO));
         engine.selectFormat(data.getFormat(FormatItem.TYPE_SUBTITLE));
         engine.setVideo(video);
-        player.setVolume(endless ? 0f : 1f);
-        audioCheckCover.setVisibility(endless ? VISIBLE : GONE);
         player.setPlayWhenReady(shouldPlay);
         if (!recovering) title.setText(video.getTitle());
         refresh();
@@ -476,19 +448,6 @@ final class DemandPlayer extends FrameLayout {
                                     return;
                                 }
                             }
-                            if (endless) {
-                                MediaFormat english = DiscoveryAudio.englishTrack(format.getAdaptiveFormats());
-                                allowUntaggedAudio = DiscoveryAudio.hasOnlyEnglishAudio(format.getAdaptiveFormats())
-                                        || DiscoveryAudio.hasEnglishSpeechCaptions(format);
-                                if (english != null) {
-                                    String codec = english.getMimeType().startsWith("audio/webm") ? "opus" : "mp4a";
-                                    String language = english.getLanguage();
-                                    if (DiscoveryAudio.isUntagged(language)) {
-                                        language = english.getAudioTrackId().split("\\.", 2)[0];
-                                    }
-                                    engine.selectFormat(ExoFormatItem.fromAudioSpecs(codec + "," + language));
-                                }
-                            }
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();
@@ -504,35 +463,6 @@ final class DemandPlayer extends FrameLayout {
                     }, this::loadFailed);
         } catch (RuntimeException | LinkageError error) {
             loadFailed(error);
-        }
-    }
-
-    private void checkSelectedAudio() {
-        if (player == null) return;
-        for (TrackSelection selection : player.getCurrentTrackSelections().getAll()) {
-            if (selection == null) continue;
-            Format format = selection.getSelectedFormat();
-            if (format == null || !MimeTypes.isAudio(format.sampleMimeType)) continue;
-            boolean english = DiscoveryAudio.isEnglish(format.language)
-                    || (allowUntaggedAudio && DiscoveryAudio.isUntagged(format.language));
-            if (english != verifiedAudio) {
-                verifiedAudio = english;
-                player.setVolume(english ? 1f : 0f);
-                audioCheckCover.setVisibility(english ? GONE : VISIBLE);
-            }
-            if (english) {
-                unavailableDiscoveryClips = 0;
-            }
-            return;
-        }
-    }
-
-    private void skipUnverifiedVideo() {
-        loading = false;
-        if (autoplay && (ambient || ++unavailableDiscoveryClips < 10)) {
-            finishVideo();
-        } else {
-            fail("No video with verifiable English audio played. Try another Random source.");
         }
     }
 
@@ -579,17 +509,6 @@ final class DemandPlayer extends FrameLayout {
             return;
         }
         if (player.getPlaybackState() == Player.STATE_READY) {
-            if (endless) {
-                checkSelectedAudio();
-                if (verifiedAudio) {
-                    audioCheckStarted = 0;
-                } else if (audioCheckStarted == 0) {
-                    audioCheckStarted = now;
-                } else if (now - audioCheckStarted >= 3_000) {
-                    skipUnverifiedVideo();
-                    return;
-                }
-            }
             lastPosition = Math.max(0, engine.getPositionMs());
             if (readySince == 0) {
                 readySince = now;
