@@ -138,7 +138,7 @@ public final class OnDemandActivity extends Activity {
     };
     private boolean choosingRandom;
 
-    private enum Section { HOME, RANDOM, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
+    private enum Section { HOME, RANDOM, SEARCH, RECOMMENDED, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
 
     private Section section = Section.HOME;
     private BrowseSnapshot parentPage;
@@ -171,6 +171,7 @@ public final class OnDemandActivity extends Activity {
     private TextView sort;
     private ImageView profile;
     private View homeSearch;
+    private View homeRecommended;
     private View homeChannels;
     private View homePlaylists;
     private View homeRandom;
@@ -331,7 +332,11 @@ public final class OnDemandActivity extends Activity {
         searchHeader.setGravity(Gravity.CENTER_VERTICAL);
         searchHeader.setPadding(0, 0, 0, dp(this, 8));
         left.addView(searchHeader, new LinearLayout.LayoutParams(-1, -2));
-        searchTerm = action(this, "", this::confirmSaveSearch);
+        searchTerm = action(this, "", () -> openSearch(query));
+        searchTerm.setOnLongClickListener(view -> {
+            toggleSavedSearch();
+            return true;
+        });
         searchTerm.setSingleLine(true);
         searchTerm.setEllipsize(TextUtils.TruncateAt.END);
         FrameLayout termSlot = new FrameLayout(this);
@@ -491,12 +496,21 @@ public final class OnDemandActivity extends Activity {
         videos = new ArrayList<>();
         pages.clear();
         homeSearch = homeRow("Search", null, () -> openSearch(""));
+        homeRecommended = homeRow("Recommended", null, this::showRecommended);
         homeChannels = homeRow("Streaming", null, () -> openLibrary(Section.CHANNELS));
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
         homeRandom = homeRow("YouTube TV", null, () -> showRandomMenu(null));
         homeSearch.requestFocus();
         scroll.post(this::sizeHomeOptions);
         if (active && !welcomeEnabled) showHomePreview();
+    }
+
+    private void showRecommended() {
+        cancelRandom();
+        stopPlayer();
+        section = Section.RECOMMENDED;
+        query = null;
+        resetListing("Recommended", 0);
     }
 
     private void showRandomMenu(String selected) {
@@ -829,38 +843,32 @@ public final class OnDemandActivity extends Activity {
     }
 
     private boolean isSaved(String term) {
-        if (term == null) return false;
-        String normalized = term.replaceAll("\\s+", " ");
-        for (String entry : saved) {
-            if (entry.replaceAll("\\s+", " ").equalsIgnoreCase(normalized)) return true;
-        }
-        return false;
+        return savedSearchIndex(term) >= 0;
     }
 
-    private void confirmSaveSearch() {
-        String term = query;
-        if (term == null) return;
-        boolean alreadySaved = isSaved(term);
-        Dialog dialog = dialog(this);
-        LinearLayout panel = dialogPanel(this, alreadySaved
-                ? "Already added to YouTube TV" : "Add to YouTube TV?");
-        TextView label = text(this, term, 18, WHITE);
-        label.setMaxLines(2);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        panel.addView(label);
-        if (!alreadySaved) {
-            panel.addView(action(this, "Add to YouTube TV", () -> {
-                if (!isSaved(term)) {
-                    saved.add(term);
-                    persistSaved();
-                }
-                dialog.dismiss();
-            }));
+    private int savedSearchIndex(String term) {
+        if (term == null) return -1;
+        String normalized = term.replaceAll("\\s+", " ");
+        for (int i = 0; i < saved.size(); i++) {
+            if (saved.get(i).replaceAll("\\s+", " ").equalsIgnoreCase(normalized)) return i;
         }
-        TextView close = action(this, alreadySaved ? "Close" : "Cancel", dialog::dismiss);
-        panel.addView(close);
-        showDialog(dialog, panel);
-        close.requestFocus();
+        return -1;
+    }
+
+    private void toggleSavedSearch() {
+        if (query == null || browserDialog != null) return;
+        int index = savedSearchIndex(query);
+        boolean added = index < 0;
+        if (added) saved.add(query);
+        else saved.remove(index);
+        persistSaved();
+
+        Dialog confirmation = dialog(this);
+        LinearLayout panel = dialogPanel(this, added ? "Added to YouTube TV" : "Deleted from YouTube TV");
+        showDialog(confirmation, panel);
+        screen.postDelayed(() -> {
+            if (confirmation.isShowing()) confirmation.dismiss();
+        }, 1500);
     }
 
     private void persistSaved() {
@@ -1237,6 +1245,8 @@ public final class OnDemandActivity extends Activity {
 
     private Observable<MediaGroup> firstGroups(ContentService service) {
         switch (section) {
+            case RECOMMENDED:
+                return service.getHomeObserve().flatMapIterable(groups -> groups);
             case SEARCH:
                 return service.getSearchObserve(filters.searchQuery(query), filters.searchOptions()).flatMapIterable(groups -> groups);
             case CHANNELS:
@@ -1916,7 +1926,7 @@ public final class OnDemandActivity extends Activity {
                 continue;
             }
             if (TextUtils.isEmpty(item.getVideoId())) continue;
-            if (section == Section.SEARCH
+            if ((section == Section.SEARCH || section == Section.RECOMMENDED)
                     && (item.getType() == MediaItem.TYPE_CHANNEL || item.getType() == MediaItem.TYPE_PLAYLIST)) continue;
             Video video = Video.from(item);
             if ((section == Section.SEARCH && !filters.includes(video))
@@ -2200,13 +2210,10 @@ public final class OnDemandActivity extends Activity {
             restoreParent();
         } else if (isCollectionList() && collectionSearch != null) {
             openLibrary(section);
-        } else if (section == Section.SEARCH) {
-            String previousQuery = query;
-            showHome();
-            openSearch(previousQuery);
         } else if (section != Section.HOME) {
             Section previous = section;
             showHome();
+            if (previous == Section.RECOMMENDED) homeRecommended.requestFocus();
             if (previous == Section.CHANNELS) homeChannels.requestFocus();
             if (previous == Section.PLAYLISTS) homePlaylists.requestFocus();
             if (previous == Section.RANDOM) homeRandom.requestFocus();

@@ -99,7 +99,6 @@ final class DemandPlayer extends FrameLayout {
     private String displayedReleaseDate;
     private String displayedViews;
     private final TextView play;
-    private final TextView previous;
     private final TextView next;
     private final TextView retry;
     private final SeekBar timeline;
@@ -248,17 +247,20 @@ final class DemandPlayer extends FrameLayout {
         shortcuts.setBackground(surface(activity, DARK, BORDER));
         shortcuts.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
         LayoutParams shortcutPlacement = new LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         shortcutPlacement.setMargins(sideInset, dp(activity, 18), sideInset, 0);
         addView(shortcuts, shortcutPlacement);
         shortcuts.setVisibility(GONE);
-        previous = iconButton(shortcuts, "Previous", R.drawable.ondemand_previous, () -> step(-1));
+        iconButton(shortcuts, "Previous", R.drawable.ondemand_previous, () -> step(-1));
         next = iconButton(shortcuts, "Next", R.drawable.ondemand_next, () -> step(1));
         commentsButton = iconButton(shortcuts, "Comments", R.drawable.ondemand_comments, this::openComments);
         speedButton = iconButton(shortcuts, "Speed", R.drawable.ondemand_speed, this::speed);
         iconButton(shortcuts, "Quality", R.drawable.ondemand_quality, this::quality);
         iconButton(shortcuts, "Captions", R.drawable.ondemand_captions, this::captions);
-        autoplayButton = iconButton(shortcuts, "Autoplay On", R.drawable.ondemand_autoplay, this::toggleAutoplay);
+        autoplayButton = iconButton(shortcuts, "Autoplay", R.drawable.ondemand_autoplay, this::toggleAutoplay);
+        focusSurface(autoplayButton, false);
+        autoplayButton.setTextColor(WHITE);
+        updateAutoplayButton();
         retry = button(header, "Retry", this::retryManually);
         retry.setVisibility(GONE);
 
@@ -326,7 +328,7 @@ final class DemandPlayer extends FrameLayout {
 
     private void toggleAutoplay() {
         autoplay = !autoplay;
-        autoplayButton.setText(autoplay ? "Autoplay On" : "Autoplay Off");
+        updateAutoplayButton();
         if (!autoplay) {
             if (!manualAdvance) awaitingNext = false;
             if (playbackEnded) showControls();
@@ -345,6 +347,11 @@ final class DemandPlayer extends FrameLayout {
             if (!awaitingNext) showControls();
             refresh();
         }
+    }
+
+    private void updateAutoplayButton() {
+        autoplayButton.getCompoundDrawablesRelative()[0].setTint(autoplay ? YELLOW : WHITE);
+        autoplayButton.setContentDescription(autoplay ? "Autoplay, on" : "Autoplay, off");
     }
 
     boolean isWaitingForNext(List<Video> list) {
@@ -382,6 +389,11 @@ final class DemandPlayer extends FrameLayout {
     private TextView iconButton(LinearLayout row, String label, int icon, Runnable action) {
         TextView button = button(row, label, action);
         button.setId(View.generateViewId());
+        LinearLayout.LayoutParams slot = (LinearLayout.LayoutParams) button.getLayoutParams();
+        slot.width = 0;
+        slot.weight = 1;
+        button.setLayoutParams(slot);
+        button.setEllipsize(TextUtils.TruncateAt.END);
         Drawable glyph = activity.getDrawable(icon).mutate();
         glyph.setBounds(0, 0, dp(activity, 14), dp(activity, 14));
         glyph.setTintList(button.getTextColors());
@@ -409,7 +421,7 @@ final class DemandPlayer extends FrameLayout {
         changingVideo = false;
         index = start;
         autoplay = true;
-        autoplayButton.setText("Autoplay On");
+        updateAutoplayButton();
         load(start, 0);
     }
 
@@ -785,7 +797,6 @@ final class DemandPlayer extends FrameLayout {
             play.setCompoundDrawablesRelativeWithIntrinsicBounds(playIcon, 0, 0, 0);
             play.getCompoundDrawablesRelative()[0].mutate().setTintList(play.getTextColors());
         }
-        previous.setVisibility(endless || index > 0 ? VISIBLE : INVISIBLE);
         next.setVisibility(endless || index + 1 < queue.size() ? VISIBLE : INVISIBLE);
         retry.setVisibility(failed ? VISIBLE : GONE);
         boolean waiting = !failed && !changingVideo && !awaitingNext
