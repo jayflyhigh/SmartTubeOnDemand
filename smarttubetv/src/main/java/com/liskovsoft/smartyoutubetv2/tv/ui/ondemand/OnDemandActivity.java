@@ -166,7 +166,6 @@ public final class OnDemandActivity extends Activity {
     private TextView duration;
     private TextView date;
     private TextView priority;
-    private TextView remove;
     private TextView sort;
     private ImageView profile;
     private View homeSearch;
@@ -179,7 +178,6 @@ public final class OnDemandActivity extends Activity {
     private Disposable request;
     private String query;
     private String origin;
-    private String randomSelection;
     private View browserSelection;
     private int focusIndex;
     private int restoreIndex;
@@ -261,7 +259,7 @@ public final class OnDemandActivity extends Activity {
         screen = new FrameLayout(this);
         screen.setBackgroundColor(DARK);
         browser = column(this);
-        browser.setPadding(dp(this, 40), dp(this, 22), dp(this, 40), dp(this, 24));
+        browser.setPadding(dp(this, 22), dp(this, 22), dp(this, 22), dp(this, 24));
         screen.addView(browser, new FrameLayout.LayoutParams(-1, -1));
         setContentView(screen);
 
@@ -306,8 +304,8 @@ public final class OnDemandActivity extends Activity {
         columns.setPadding(0, dp(this, 14), 0, 0);
         browser.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout left = column(this);
-        left.setPadding(0, 0, dp(this, 20), 0);
-        columns.addView(left, new LinearLayout.LayoutParams(0, -1, 58));
+        left.setPadding(0, 0, dp(this, 14), 0);
+        columns.addView(left, new LinearLayout.LayoutParams(0, -1, 41));
         heading = text(this, "", 24, WHITE);
         heading.setSingleLine(true);
         heading.setEllipsize(TextUtils.TruncateAt.END);
@@ -327,14 +325,24 @@ public final class OnDemandActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         left.addView(status);
 
-        LinearLayout right = column(this);
-        columns.addView(right, new LinearLayout.LayoutParams(0, -1, 42));
-        preview = new FrameLayout(this) {
+        LinearLayout sideActions = column(this);
+        preview = new FrameLayout(this);
+        LinearLayout right = new LinearLayout(this) {
             @Override protected void onMeasure(int width, int height) {
-                super.onMeasure(width, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(width) * 9 / 16,
-                        MeasureSpec.EXACTLY));
+                int columnWidth = MeasureSpec.getSize(width);
+                int availableHeight = MeasureSpec.getSize(height);
+                sideActions.measure(MeasureSpec.makeMeasureSpec(columnWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST));
+                int videoWidth = Math.min(columnWidth,
+                        Math.max(0, availableHeight - sideActions.getMeasuredHeight()) * 16 / 9);
+                ViewGroup.LayoutParams previewSize = preview.getLayoutParams();
+                previewSize.width = videoWidth;
+                previewSize.height = videoWidth * 9 / 16;
+                super.onMeasure(width, height);
             }
         };
+        right.setOrientation(LinearLayout.VERTICAL);
+        columns.addView(right, new LinearLayout.LayoutParams(0, -1, 59));
         int inset = dp(this, 3);
         preview.setPadding(inset, inset, inset, inset);
         preview.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
@@ -345,20 +353,33 @@ public final class OnDemandActivity extends Activity {
         preview.setContentDescription("Open playing video full screen");
         setPreviewAvailable(false);
         preview.addOnLayoutChangeListener((view, leftEdge, topEdge, rightEdge, bottomEdge,
-                oldLeft, oldTop, oldRight, oldBottom) -> positionDock());
-        right.addView(preview, new LinearLayout.LayoutParams(-1, -2));
-
-        addToTv = addSideAction(right, this::addCurrentCollectionToTv);
-        sort = addSideAction(right, this::chooseSort);
-        sort.setVisibility(View.GONE);
-        duration = addSideAction(right, this::chooseDuration);
-        date = addSideAction(right, this::chooseDate);
-        priority = addSideAction(right, this::choosePriority);
-        save = addSideAction(right, this::saveSearch);
-        remove = addSideAction(right, () -> {
-            if (randomSelection != null) confirmRemoval(randomSelection);
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            positionDock();
+            sizeHomeOptions();
         });
-        remove.setText("Remove Saved Search");
+        scroll.addOnLayoutChangeListener((view, leftEdge, topEdge, rightEdge, bottomEdge,
+                oldLeft, oldTop, oldRight, oldBottom) -> sizeHomeOptions());
+        right.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        right.addView(sideActions, new LinearLayout.LayoutParams(-1, -2));
+
+        addToTv = addSideAction(sideActions, this::addCurrentCollectionToTv);
+        sort = addSideAction(sideActions, this::chooseSort);
+        duration = addSideAction(sideActions, this::chooseDuration);
+        date = addSideAction(sideActions, this::chooseDate);
+        priority = addSideAction(sideActions, this::choosePriority);
+        save = addSideAction(sideActions, this::saveSearch);
+    }
+
+    private void sizeHomeOptions() {
+        if (section != Section.HOME || homeRandom == null || preview.getHeight() == 0) return;
+        int optionCount = rows.getChildCount();
+        if (optionCount == 0) return;
+        int availableHeight = Math.min(scroll.getHeight(), preview.getBottom() - scroll.getTop());
+        int optionHeight = Math.max(dp(this, 42), availableHeight / optionCount - dp(this, 4));
+        for (int i = 0; i < optionCount; i++) {
+            View row = rows.getChildAt(i);
+            if (row.getMinimumHeight() != optionHeight) row.setMinimumHeight(optionHeight);
+        }
     }
 
 
@@ -419,7 +440,6 @@ public final class OnDemandActivity extends Activity {
         collectionSearchRow = null;
         parentPage = null;
         query = null;
-        randomSelection = null;
         collections.clear();
         addToTv.setVisibility(View.GONE);
         sort.setVisibility(View.GONE);
@@ -430,7 +450,6 @@ public final class OnDemandActivity extends Activity {
         date.setVisibility(View.GONE);
         priority.setVisibility(View.GONE);
         save.setVisibility(View.GONE);
-        remove.setVisibility(View.GONE);
         clearRows();
         videoRows.clear();
         videos = new ArrayList<>();
@@ -440,6 +459,7 @@ public final class OnDemandActivity extends Activity {
         homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
         homeRandom = homeRow("YouTube TV", null, () -> showRandomMenu(null));
         homeSearch.requestFocus();
+        scroll.post(this::sizeHomeOptions);
         if (active && !welcomeEnabled) showHomePreview();
     }
 
@@ -447,7 +467,6 @@ public final class OnDemandActivity extends Activity {
         cancelRequest();
         section = Section.RANDOM;
         query = null;
-        randomSelection = null;
         heading.setText("YouTube TV");
         status.setText("");
         pageAction.setVisibility(View.GONE);
@@ -570,12 +589,7 @@ public final class OnDemandActivity extends Activity {
         row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         row.setTextSize(20);
         row.setOnFocusChangeListener((view, focused) -> {
-            if (focused) {
-                browserSelection = row;
-                randomSelection = term;
-                remove.setText(tvLibrary.containsKey(term) ? "Remove from YouTube TV" : "Remove Saved Search");
-                remove.setVisibility(term == null ? View.GONE : View.VISIBLE);
-            }
+            if (focused) browserSelection = row;
         });
         if (term != null) row.setOnLongClickListener(view -> {
             editTvChannel(term);
@@ -929,7 +943,7 @@ public final class OnDemandActivity extends Activity {
         if (section == Section.SEARCH) return duration;
         if (addToTv.isShown()) return addToTv;
         if (section == Section.CHANNEL) return sort;
-        return remove.isShown() ? remove : profile;
+        return profile;
     }
 
     private void updateActions() {
@@ -938,7 +952,6 @@ public final class OnDemandActivity extends Activity {
         date.setVisibility(searching ? View.VISIBLE : View.GONE);
         priority.setVisibility(searching ? View.VISIBLE : View.GONE);
         save.setVisibility(searching ? View.VISIBLE : View.GONE);
-        remove.setVisibility(View.GONE);
         sort.setVisibility(section == Section.CHANNEL ? View.VISIBLE : View.GONE);
         LibraryItem collection = currentLibraryItem();
         addToTv.setVisibility(collection != null ? View.VISIBLE : View.GONE);
@@ -1960,7 +1973,8 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void positionDock() {
-        if (fullscreen || preview.getWidth() == 0 || player == null) return;
+        if (fullscreen || player == null || preview.getWidth() <= preview.getPaddingLeft() + preview.getPaddingRight()
+                || preview.getHeight() <= preview.getPaddingTop() + preview.getPaddingBottom()) return;
         Rect frame = new Rect(preview.getPaddingLeft(), preview.getPaddingTop(),
                 preview.getWidth() - preview.getPaddingRight(), preview.getHeight() - preview.getPaddingBottom());
         screen.offsetDescendantRectToMyCoords(preview, frame);
