@@ -1,0 +1,1387 @@
+package com.liskovsoft.smartyoutubetv2.tv.ui.ondemand;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextClock;
+import android.widget.TextView;
+
+import com.bumptech.glide.Glide;
+import com.liskovsoft.mediaserviceinterfaces.ContentService;
+import com.liskovsoft.mediaserviceinterfaces.SignInService;
+import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
+import com.liskovsoft.mediaserviceinterfaces.data.SearchOptions;
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.tv.R;
+import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+
+import java.text.Collator;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+
+import io.reactivex.Observable;
+import io.reactivex.android.schedulers.AndroidSchedulers;
+import io.reactivex.disposables.Disposable;
+
+import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
+
+public final class OnDemandActivity extends Activity {
+    private static final String TAG = "OnDemandActivity";
+    private static final int PAGE_TIMEOUT_SECONDS = 25;
+    private static final String[] RANDOM_TOPICS = {
+            "woodworking project", "street food", "wildlife documentary", "space science",
+            "live music performance", "short film", "art tutorial", "train journey",
+            "retro technology", "sport highlights", "history documentary", "local travel vlog",
+            "animated short", "home gardening", "gameplay", "stand up comedy",
+            "car restoration", "architecture", "ocean exploration", "fashion design",
+            "home cooking", "science experiment", "dance performance", "maker project"
+    };
+    private final Random random = new Random();
+    private String lastRandomId;
+    private List<Video> randomQueue;
+    private Disposable randomPageRequest;
+    private final List<Video> welcomeQueue = new ArrayList<>();
+    private Disposable welcomeRequest;
+    private WelcomeOverlay welcomeOverlay;
+    private DemandPlayer welcomePlayer;
+    private boolean welcomeReady;
+    private boolean welcomeEnabled;
+    private boolean active;
+    private final Runnable retryWelcome = this::loadWelcomePage;
+    private boolean choosingRandom;
+
+    private enum Section { HOME, SEARCH, CHANNELS, PLAYLISTS, CHANNEL, PLAYLIST }
+
+    private Section section = Section.HOME;
+    private Section accountDestination;
+    private BrowseSnapshot parentPage;
+    private MediaItem collectionItem;
+    private String channelId;
+    private String channelVideoId;
+    private boolean oldestFirst;
+    private final List<MediaItem> collections = new ArrayList<>();
+    private final Collator channelNames = Collator.getInstance();
+    private final List<String> saved = new ArrayList<>();
+    private final Set<String> seenVideos = new HashSet<>();
+    private final Set<String> knownPages = new HashSet<>();
+    private final ArrayDeque<MediaGroup> pages = new ArrayDeque<>();
+    private final SearchFilters filters = new SearchFilters();
+    private final List<View> videoRows = new ArrayList<>();
+    private List<Video> videos = new ArrayList<>();
+
+    private SharedPreferences preferences;
+    private FrameLayout screen;
+    private LinearLayout browser;
+    private FrameLayout preview;
+    private ScrollView scroll;
+    private LinearLayout rows;
+    private TextView heading;
+    private TextView status;
+    private TextView pageAction;
+    private TextView save;
+    private TextView duration;
+    private TextView date;
+    private TextView priority;
+    private TextView remove;
+    private TextView sort;
+    private ImageView profile;
+    private View homeSearch;
+    private View homeChannels;
+    private View homePlaylists;
+    private Disposable signInRequest;
+    private Dialog browserDialog;
+
+    private Disposable request;
+    private String query;
+    private String origin;
+    private String homeSelection;
+    private View browserSelection;
+    private int focusIndex;
+    private int restoreIndex;
+    private int autoPageBudget;
+    private boolean firstPage;
+    private boolean loading;
+    private boolean failed;
+
+    private DemandPlayer player;
+    private boolean fullscreen;
+    private View playbackReturnFocus;
+    private int playbackScrollY;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        preferences = getSharedPreferences("on_demand", MODE_PRIVATE);
+        channelNames.setStrength(Collator.PRIMARY);
+        try {
+            JSONArray entries = new JSONArray(preferences.getString("searches", "[]"));
+            for (int i = 0; i < entries.length(); i++) saved.add(entries.getString(i));
+        } catch (JSONException error) {
+            Log.w(TAG, "Could not read saved searches", error);
+        }
+        buildBrowser();
+        showHome(null);
+        updateProfile();
+        welcomeEnabled = true;
+        welcomeOverlay = new WelcomeOverlay(this);
+        welcomeOverlay.whenReady(() -> {
+            welcomeReady = true;
+            ensureWelcomePlaying();
+        });
+        preview.addView(welcomeOverlay, new FrameLayout.LayoutParams(-1, -1));
+        if (state != null && state.getString("query") != null) {
+            filters.duration = state.getInt("duration");
+            filters.date = state.getInt("date");
+            filters.priority = state.getInt("priority");
+            search(state.getString("query"), state.getString("origin"), state.getInt("row"));
+        }
+    }
+
+    private void buildBrowser() {
+        screen = new FrameLayout(this);
+        screen.setBackgroundColor(DARK);
+        browser = column(this);
+        browser.setPadding(dp(this, 40), dp(this, 22), dp(this, 40), dp(this, 24));
+        screen.addView(browser, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(screen);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = text(this, "YouTube", 34, WHITE);
+        brand.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+        header.addView(brand);
+        TextView product = text(this, "ON DEMAND", 15, YELLOW);
+        product.setPadding(dp(this, 14), 0, 0, 0);
+        product.setLetterSpacing(0.15f);
+        header.addView(product);
+        profile = new ImageView(this);
+        profile.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        profile.setClipToOutline(true);
+        int profileInset = dp(this, 7);
+        profile.setPadding(profileInset, profileInset, profileInset, profileInset);
+        focusSurface(profile, true);
+        profile.setOnClickListener(view -> openProfile());
+        LinearLayout.LayoutParams profileSize = new LinearLayout.LayoutParams(dp(this, 45), dp(this, 45));
+        profileSize.setMarginStart(dp(this, 12));
+        header.addView(profile, profileSize);
+        header.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+        TextClock clock = new TextClock(this);
+        clock.setFormat12Hour("h:mm a");
+        clock.setFormat24Hour("HH:mm");
+        clock.setTextSize(22);
+        clock.setTextColor(WHITE);
+        header.addView(clock);
+        browser.addView(header, new LinearLayout.LayoutParams(-1, dp(this, 51)));
+        View line = new View(this);
+        line.setBackgroundColor(BORDER);
+        browser.addView(line, new LinearLayout.LayoutParams(-1, dp(this, 2)));
+
+        LinearLayout columns = new LinearLayout(this);
+        columns.setPadding(0, dp(this, 14), 0, 0);
+        browser.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout left = column(this);
+        left.setPadding(0, 0, dp(this, 20), 0);
+        columns.addView(left, new LinearLayout.LayoutParams(0, -1, 58));
+        heading = text(this, "", 24, WHITE);
+        heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setPadding(0, 0, 0, dp(this, 8));
+        left.addView(heading);
+
+        scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        left.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        rows = column(this);
+        scroll.addView(rows);
+        pageAction = action(this, "Load more videos", this::loadMore);
+        pageAction.setVisibility(View.GONE);
+        left.addView(pageAction);
+        status = text(this, "", 16, MUTED);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        left.addView(status);
+
+        LinearLayout right = column(this);
+        columns.addView(right, new LinearLayout.LayoutParams(0, -1, 42));
+        preview = new FrameLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(width) * 9 / 16,
+                        MeasureSpec.EXACTLY));
+            }
+        };
+        int inset = dp(this, 3);
+        preview.setPadding(inset, inset, inset, inset);
+        preview.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        focusSurface(preview, false);
+        preview.setOnClickListener(view -> {
+            if (player != null) expandPlayer();
+        });
+        preview.setContentDescription("Open playing video full screen");
+        setPreviewAvailable(false);
+        preview.addOnLayoutChangeListener((view, leftEdge, topEdge, rightEdge, bottomEdge,
+                oldLeft, oldTop, oldRight, oldBottom) -> positionDock());
+        right.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+
+        sort = addSideAction(right, this::chooseSort);
+        sort.setVisibility(View.GONE);
+        duration = addSideAction(right, this::chooseDuration);
+        date = addSideAction(right, this::chooseDate);
+        priority = addSideAction(right, this::choosePriority);
+        save = addSideAction(right, this::saveSearch);
+        remove = addSideAction(right, () -> {
+            if (homeSelection != null) confirmRemoval(homeSelection);
+        });
+        remove.setText("Remove Saved Search");
+    }
+
+
+    private TextView addSideAction(LinearLayout panel, Runnable click) {
+        TextView button = action(this, "", click);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(this, 5);
+        panel.addView(button, params);
+        return button;
+    }
+
+    private void setPreviewAvailable(boolean available) {
+        preview.setEnabled(available);
+        preview.setFocusable(available);
+        preview.setImportantForAccessibility(available ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    }
+
+    private void updateFilters() {
+        duration.setText("Duration  ·  " + SearchFilters.DURATIONS[filters.duration]);
+        date.setText("Upload Date  ·  " + SearchFilters.DATES[filters.date]);
+        priority.setText("Prioritize  ·  " + SearchFilters.PRIORITIES[filters.priority]);
+        save.setText(isSaved(query) ? "Search Saved" : "Save Search");
+    }
+
+    private void chooseDuration() {
+        chooseFilter("Duration", SearchFilters.DURATIONS, filters.duration,
+                value -> filters.duration = value, duration);
+    }
+
+    private void chooseDate() {
+        chooseFilter("Upload Date", SearchFilters.DATES, filters.date, value -> filters.date = value, date);
+    }
+
+    private void choosePriority() {
+        chooseFilter("Prioritize", SearchFilters.PRIORITIES, filters.priority,
+                value -> filters.priority = value, priority);
+    }
+
+    private void chooseFilter(String title, String[] labels, int selected, Choice update, View button) {
+        browserDialog = choices(this, title, labels, selected, value -> {
+            if (value != selected) {
+                update.select(value);
+                search(query, origin, -1);
+            }
+        }, () -> {
+            browserDialog = null;
+            button.requestFocus();
+        });
+    }
+
+    private void showHome(String selected) {
+        stopPlayer();
+        cancelRequest();
+        section = Section.HOME;
+        parentPage = null;
+        query = null;
+        homeSelection = selected;
+        collections.clear();
+        sort.setVisibility(View.GONE);
+        heading.setText("Home");
+        status.setText("");
+        pageAction.setVisibility(View.GONE);
+        duration.setVisibility(View.GONE);
+        date.setVisibility(View.GONE);
+        priority.setVisibility(View.GONE);
+        save.setVisibility(View.GONE);
+        remove.setVisibility(View.GONE);
+        clearRows();
+        videoRows.clear();
+        videos = new ArrayList<>();
+        pages.clear();
+        homeSearch = homeRow("Search", null, () -> openSearch(""));
+        homeChannels = homeRow("Channels", null, () -> openLibrary(Section.CHANNELS));
+        homePlaylists = homeRow("Playlists", null, () -> openLibrary(Section.PLAYLISTS));
+        homeRow("Random", null, this::playRandom);
+        View target = homeSearch;
+        for (String term : saved) {
+            View row = homeRow(term, term, () -> newSearch(term, term));
+            if (term.equals(selected)) target = row;
+        }
+        target.requestFocus();
+    }
+
+    private View homeRow(String label, String term, Runnable click) {
+        TextView row = action(this, label, click);
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        row.setTextSize(20);
+        row.setOnFocusChangeListener((view, focused) -> {
+            if (focused) {
+                browserSelection = row;
+                homeSelection = term;
+                remove.setVisibility(term == null ? View.GONE : View.VISIBLE);
+            }
+        });
+        if (term != null) row.setOnLongClickListener(view -> {
+            confirmRemoval(term);
+            return true;
+        });
+        appendRow(row);
+        return row;
+    }
+
+    private void openSearch(String previousQuery) {
+        cancelRandom();
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Search YouTube");
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setTextSize(22);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input.setHint("Enter a search term");
+        input.setTextColor(WHITE);
+        input.setHintTextColor(MUTED);
+        input.setText(previousQuery);
+        input.setSelection(input.length());
+        panel.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        Runnable submit = () -> {
+            String term = input.getText().toString().trim();
+            if (!term.isEmpty()) {
+                dialog.dismiss();
+                newSearch(term, null);
+            }
+        };
+        input.setOnEditorActionListener((view, id, event) -> {
+            if (id == EditorInfo.IME_ACTION_SEARCH) {
+                submit.run();
+                return true;
+            }
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_UP) submit.run();
+                return true;
+            }
+            return false;
+        });
+        panel.addView(action(this, "Search", submit));
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        showDialog(dialog, panel);
+        input.requestFocus();
+        input.post(() -> {
+            if (dialog.isShowing()) {
+                InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+    }
+
+    private void confirmRemoval(String term) {
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Remove “" + term + "”?");
+        TextView cancel = action(this, "Cancel", dialog::dismiss);
+        panel.addView(cancel);
+        panel.addView(action(this, "Remove Saved Search", () -> {
+            saved.remove(term);
+            persistSaved();
+            dialog.dismiss();
+            showHome(null);
+        }));
+        showDialog(dialog, panel);
+        cancel.requestFocus();
+    }
+
+    private void showDialog(Dialog dialog, LinearLayout panel) {
+        browserDialog = dialog;
+        dialog.setOnDismissListener(ignored -> browserDialog = null);
+        dialog.setContentView(panel);
+        dialog.show();
+        dialog.getWindow().setLayout(dp(this, 440), -2);
+    }
+
+    private boolean isSaved(String term) {
+        if (term == null) return false;
+        String normalized = term.replaceAll("\\s+", " ");
+        for (String entry : saved) {
+            if (entry.replaceAll("\\s+", " ").equalsIgnoreCase(normalized)) return true;
+        }
+        return false;
+    }
+
+    private void saveSearch() {
+        if (query != null && !isSaved(query)) {
+            saved.add(query);
+            persistSaved();
+            updateFilters();
+        }
+    }
+
+    private void persistSaved() {
+        preferences.edit().putString("searches", new JSONArray(saved).toString()).apply();
+    }
+
+    private void newSearch(String term, String source) {
+        filters.duration = filters.date = filters.priority = 0;
+        search(term, source, 0);
+    }
+
+    private void search(String term, String source, int initialSelection) {
+        if (section != Section.SEARCH || !term.equals(query)) stopPlayer();
+        section = Section.SEARCH;
+        query = term;
+        origin = source;
+        resetListing(term, initialSelection);
+    }
+
+    private void resetListing(String title, int initialSelection) {
+        cancelRequest();
+        focusIndex = 0;
+        restoreIndex = initialSelection;
+        firstPage = true;
+        failed = false;
+        autoPageBudget = 3;
+        videos = new ArrayList<>();
+        collections.clear();
+        videoRows.clear();
+        seenVideos.clear();
+        knownPages.clear();
+        pages.clear();
+        clearRows();
+        scroll.scrollTo(0, 0);
+        heading.setText(title);
+        updateActions();
+        if (initialSelection >= 0) firstSideAction().requestFocus();
+        loadPage();
+    }
+
+    private SignInService accountService() {
+        return YouTubeServiceManager.instance().getSignInService();
+    }
+
+    private void updateProfile() {
+        Account account = accountService().getSelectedAccount();
+        profile.setContentDescription(account == null ? "Sign in to YouTube" : "YouTube profile: " + account.getName());
+        Glide.with(this).load(account == null ? null : account.getAvatarImageUrl()).circleCrop().dontAnimate()
+                .placeholder(R.drawable.ondemand_profile).error(R.drawable.ondemand_profile).into(profile);
+    }
+
+    private void openProfile() {
+        cancelRandom();
+        accountDestination = null;
+        List<Account> accounts = accountService().getAccounts();
+        if (accounts == null || accounts.isEmpty()) {
+            beginSignIn();
+            return;
+        }
+        List<Account> available = new ArrayList<>(accounts);
+        boolean signed = accountService().isSigned();
+        CharSequence[] labels = new CharSequence[available.size() + (signed ? 2 : 1)];
+        int selected = -1;
+        for (int i = 0; i < available.size(); i++) {
+            Account account = available.get(i);
+            labels[i] = TextUtils.isEmpty(account.getName()) ? "YouTube account" : account.getName();
+            if (account.isSelected()) selected = i;
+        }
+        labels[available.size()] = "Add YouTube account";
+        if (signed) labels[available.size() + 1] = "Sign out";
+        browserDialog = choices(this, "YouTube profile", labels, selected, index -> {
+            if (index == available.size()) {
+                profile.post(this::beginSignIn);
+            } else {
+                Account next = index < available.size() ? available.get(index) : null;
+                if (next == null || !next.isSelected()) {
+                    accountService().selectAccount(next);
+                    accountChanged();
+                }
+            }
+        }, () -> {
+            browserDialog = null;
+            profile.requestFocus();
+        });
+    }
+
+    private void beginSignIn() {
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Sign in to YouTube");
+        LinearLayout signInDetails = new LinearLayout(this);
+        signInDetails.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView qr = new ImageView(this);
+        qr.setContentDescription("Scan to sign in to YouTube");
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qr.setVisibility(View.GONE);
+        LinearLayout.LayoutParams qrSize = new LinearLayout.LayoutParams(dp(this, 158), dp(this, 158));
+        qrSize.setMarginEnd(dp(this, 14));
+        signInDetails.addView(qr, qrSize);
+
+        LinearLayout signInCopy = column(this);
+        TextView instructions = text(this, "Requesting a sign-in code…", 18, WHITE);
+        TextView code = text(this, "", 32, YELLOW);
+        code.setGravity(Gravity.CENTER);
+        signInCopy.addView(instructions);
+        signInCopy.addView(code);
+        signInDetails.addView(signInCopy, new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(signInDetails, new LinearLayout.LayoutParams(-1, -2));
+        TextView cancel = action(this, "Cancel", dialog::dismiss);
+        panel.addView(cancel);
+        showDialog(dialog, panel);
+        dialog.setOnDismissListener(ignored -> {
+            if (signInRequest != null) signInRequest.dispose();
+            signInRequest = null;
+            browserDialog = null;
+            accountDestination = null;
+            profile.requestFocus();
+        });
+        cancel.requestFocus();
+        signInRequest = accountService().signInObserve()
+                .timeout(10, TimeUnit.MINUTES)
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(value -> {
+                    boolean hasQr = SignInQr.show(qr, value);
+                    qr.setVisibility(hasQr ? View.VISIBLE : View.GONE);
+                    instructions.setText(hasQr
+                            ? "Scan with your phone to sign in, or enter this code at yt.be/activate."
+                            : "On your phone or computer, open yt.be/activate and enter this code.");
+                    code.setText(value);
+                }, error -> {
+                    Log.w(TAG, "YouTube device sign-in failed");
+                    qr.setVisibility(View.GONE);
+                    code.setText("");
+                    instructions.setText("Couldn’t sign in. Close this screen and try again.");
+                    cancel.setText("Close");
+                }, () -> {
+                    if (!accountService().isSigned()) {
+                        qr.setVisibility(View.GONE);
+                        code.setText("");
+                        instructions.setText("No YouTube account was selected.");
+                        cancel.setText("Close");
+                        return;
+                    }
+                    Section destination = accountDestination;
+                    dialog.dismiss();
+                    accountChanged();
+                    if (destination != null) openLibrary(destination);
+                });
+    }
+
+    private void accountChanged() {
+        updateProfile();
+        showHome(null);
+        profile.requestFocus();
+    }
+
+    private boolean isCollectionList() {
+        return section == Section.CHANNELS || section == Section.PLAYLISTS;
+    }
+
+    private String itemLabel() {
+        if (section == Section.CHANNELS) return "channels";
+        if (section == Section.PLAYLISTS) return "playlists";
+        return "videos";
+    }
+
+    private View firstSideAction() {
+        if (section == Section.SEARCH) return duration;
+        if (section == Section.CHANNEL) return sort;
+        return remove.isShown() ? remove : profile;
+    }
+
+    private void updateActions() {
+        boolean searching = section == Section.SEARCH;
+        duration.setVisibility(searching ? View.VISIBLE : View.GONE);
+        date.setVisibility(searching ? View.VISIBLE : View.GONE);
+        priority.setVisibility(searching ? View.VISIBLE : View.GONE);
+        save.setVisibility(searching ? View.VISIBLE : View.GONE);
+        remove.setVisibility(View.GONE);
+        sort.setVisibility(section == Section.CHANNEL ? View.VISIBLE : View.GONE);
+        sort.setText(oldestFirst ? "Sort  ·  Old" : "Sort  ·  New");
+        if (searching) updateFilters();
+    }
+
+    private void openLibrary(Section destination) {
+        cancelRandom();
+        if (!accountService().isSigned()) {
+            accountDestination = destination;
+            beginSignIn();
+            return;
+        }
+        section = destination;
+        query = null;
+        resetListing(destination == Section.CHANNELS ? "Channels" : "Playlists", 0);
+    }
+
+    private void openChannel(String id, MediaItem item, String videoId, String name) {
+        parentPage = new BrowseSnapshot();
+        stopPlayer();
+        section = Section.CHANNEL;
+        channelId = id;
+        collectionItem = item;
+        channelVideoId = videoId;
+        oldestFirst = false;
+        resetListing(TextUtils.isEmpty(name) ? "Channel Videos" : name, 0);
+    }
+
+    private void openPlaylist(MediaItem item) {
+        parentPage = new BrowseSnapshot();
+        stopPlayer();
+        section = Section.PLAYLIST;
+        collectionItem = item;
+        resetListing(item.getTitle(), 0);
+    }
+
+    private void chooseSort() {
+        int current = oldestFirst ? 1 : 0;
+        browserDialog = choices(this, "Sort Channel Videos", new CharSequence[]{"New", "Old"}, current, index -> {
+            if (index != current) {
+                oldestFirst = index == 1;
+                resetListing(heading.getText().toString(), -1);
+            }
+        }, () -> {
+            browserDialog = null;
+            sort.requestFocus();
+        });
+    }
+
+    private Observable<MediaGroup> firstGroups(ContentService service) {
+        switch (section) {
+            case SEARCH:
+                return service.getSearchObserve(query, filters.searchOptions()).flatMapIterable(groups -> groups);
+            case CHANNELS:
+                return service.getSubscribedChannelsByNameObserve();
+            case PLAYLISTS:
+                return service.getPlaylistsObserve();
+            case PLAYLIST:
+                MediaItem playlist = collectionItem;
+                if (!TextUtils.isEmpty(playlist.getReloadPageKey())) return service.getGroupObserve(playlist);
+                if (!TextUtils.isEmpty(playlist.getChannelId())) {
+                    return service.getChannelObserve(playlist).flatMapIterable(groups -> groups);
+                }
+                String playlistId = playlist.getPlaylistId();
+                return service.getChannelObserve(playlistId.startsWith("VL") ? playlistId : "VL" + playlistId)
+                        .flatMapIterable(groups -> groups);
+            case CHANNEL:
+                return channelUploads(service);
+            default:
+                return Observable.empty();
+        }
+    }
+
+    private Observable<MediaGroup> channelUploads(ContentService service) {
+        String id = channelId;
+        String sourceVideo = channelVideoId;
+        MediaItem item = collectionItem;
+        // SmartTube's TV subscription tabs use a reload token in place of a channel ID.
+        boolean hasReloadToken = item != null && !TextUtils.isEmpty(item.getReloadPageKey());
+        if (!oldestFirst && item != null && (hasReloadToken || !TextUtils.isEmpty(id))) {
+            Observable<MediaGroup> uploads = service.getGroupObserve(item);
+            return TextUtils.isEmpty(id) ? uploads
+                    : uploads.switchIfEmpty(service.getChannelObserve(id)
+                            .flatMapIterable(OnDemandActivity::uploadGroups));
+        }
+
+        Observable<String> channel;
+        if (!TextUtils.isEmpty(id)) {
+            channel = Observable.just(id);
+        } else if (!TextUtils.isEmpty(sourceVideo)) {
+            channel = channelIdForVideo(sourceVideo);
+        } else if (hasReloadToken) {
+            channel = service.getGroupObserve(item).flatMap(group -> {
+                String groupChannel = channelIdFromGroup(group);
+                if (groupChannel != null) return Observable.just(groupChannel);
+                List<MediaItem> entries = group.getMediaItems();
+                if (entries != null) {
+                    for (MediaItem entry : entries) {
+                        if (entry != null && !TextUtils.isEmpty(entry.getVideoId())) {
+                            return channelIdForVideo(entry.getVideoId());
+                        }
+                    }
+                }
+                return Observable.empty();
+            });
+        } else {
+            channel = Observable.empty();
+        }
+
+        if (oldestFirst) {
+            return channel.switchIfEmpty(Observable.error(new SortUnavailable()))
+                    .flatMap(value -> oldestUploads(service, value));
+        }
+        return channel.switchIfEmpty(Observable.error(new IllegalStateException("Channel unavailable")))
+                .flatMap(value -> service.getChannelObserve(value).flatMapIterable(OnDemandActivity::uploadGroups));
+    }
+
+    private Observable<String> channelIdForVideo(String videoId) {
+        return YouTubeServiceManager.instance().getMediaItemService().getMetadataObserve(videoId)
+                .filter(metadata -> !TextUtils.isEmpty(metadata.getChannelId()))
+                .map(metadata -> metadata.getChannelId());
+    }
+
+    private static String channelIdFromGroup(MediaGroup group) {
+        List<MediaItem> items = group.getMediaItems();
+        if (items != null) {
+            for (MediaItem item : items) {
+                if (item != null && !TextUtils.isEmpty(item.getVideoId()) && !TextUtils.isEmpty(item.getChannelId())) {
+                    return item.getChannelId();
+                }
+            }
+        }
+        String id = group.getChannelId();
+        return id != null && id.startsWith("UC") ? id : null;
+    }
+
+    private static List<MediaGroup> uploadGroups(List<MediaGroup> groups) {
+        List<MediaGroup> fallback = new ArrayList<>();
+        for (MediaGroup group : groups) {
+            if (group == null) continue;
+            String title = group.getTitle();
+            if ("Videos".equalsIgnoreCase(title) || "Uploads".equalsIgnoreCase(title)) {
+                return Collections.singletonList(group);
+            }
+            if (group.getType() == MediaGroup.TYPE_CHANNEL_UPLOADS) fallback.add(group);
+        }
+        return fallback;
+    }
+
+    private static final class SortUnavailable extends IllegalStateException {
+        SortUnavailable() { super("Oldest sort unavailable"); }
+    }
+
+    private Observable<MediaGroup> oldestUploads(ContentService service, String id) {
+        return service.getChannelSortingOptionsObserve(id).flatMap(groups -> {
+            for (MediaGroup group : groups) {
+                if (group != null && "oldest".equalsIgnoreCase(group.getTitle())
+                        && !TextUtils.isEmpty(group.getNextPageKey())) return service.continueGroupObserve(group);
+            }
+            return Observable.<MediaGroup>error(new SortUnavailable());
+        }).switchIfEmpty(Observable.error(new SortUnavailable()));
+    }
+
+    private void appendCollection(MediaItem item) {
+        boolean channel = section == Section.CHANNELS;
+        String id = channel ? item.getChannelId() : item.getPlaylistId();
+        if (TextUtils.isEmpty(id)) {
+            id = !TextUtils.isEmpty(item.getReloadPageKey()) ? item.getReloadPageKey() : item.getChannelId();
+        }
+        if (TextUtils.isEmpty(id) || TextUtils.isEmpty(item.getTitle()) || !seenVideos.add(id)) return;
+        int index = collections.size();
+        if (channel) {
+            while (index > 0 && channelNames.compare(collections.get(index - 1).getTitle(), item.getTitle()) > 0) index--;
+        }
+        collections.add(index, item);
+        View row = mediaRow(item.getTitle(), channel ? null : item.getSecondTitle(), item.getCardImageUrl(),
+                channel, () -> {
+                    if (channel) openChannel(item.getChannelId(), item, null, item.getTitle());
+                    else openPlaylist(item);
+                });
+        videoRows.add(index, row);
+        insertRow(row, index);
+    }
+
+    private boolean requestNextPage(List<Video> queue) {
+        if (queue == randomQueue) {
+            loadRandomPage(queue);
+            return true;
+        }
+        if (queue != videos) return false;
+        if (!loading && (failed || pages.isEmpty())) return false;
+        if (!loading) loadMore();
+        return true;
+    }
+
+    private final class BrowseSnapshot {
+        final Section previousSection = section;
+        final String title = heading.getText().toString();
+        final List<Video> previousVideos = videos;
+        final List<MediaItem> previousCollections = new ArrayList<>(collections);
+        final ArrayDeque<MediaGroup> previousPages = new ArrayDeque<>(pages);
+        final Set<String> previousKeys = new HashSet<>(knownPages);
+        final Set<String> previousIds = new HashSet<>(seenVideos);
+        final boolean needsFirstPage = firstPage;
+        final int row = Math.max(0, videoRows.indexOf(browserSelection));
+        final int offset = scroll.getScrollY();
+    }
+
+    private void restoreParent() {
+        BrowseSnapshot previous = parentPage;
+        parentPage = null;
+        stopPlayer();
+        cancelRequest();
+        clearRows();
+        videoRows.clear();
+        collections.clear();
+        section = previous.previousSection;
+        heading.setText(previous.title);
+        updateActions();
+        videos = previous.previousVideos;
+        seenVideos.clear();
+        for (MediaItem item : previous.previousCollections) appendCollection(item);
+        seenVideos.addAll(previous.previousIds);
+        for (int i = 0; i < videos.size(); i++) addVideoRow(videos.get(i), i);
+        knownPages.clear();
+        knownPages.addAll(previous.previousKeys);
+        pages.clear();
+        pages.addAll(previous.previousPages);
+        firstPage = previous.needsFirstPage;
+        restoreIndex = previous.row;
+        autoPageBudget = 3;
+        failed = false;
+        if (firstPage) {
+            loadPage();
+        } else {
+            loading = true;
+            pageComplete();
+        }
+        List<Video> restoredList = videos;
+        scroll.post(() -> {
+            if (videos == restoredList) scroll.scrollTo(0, previous.offset);
+        });
+    }
+
+    private void playRandom() {
+        if (choosingRandom) return;
+        choosingRandom = true;
+        status.setText("Finding a random video…");
+        Set<String> excluded = new HashSet<>();
+        if (lastRandomId != null) excluded.add(lastRandomId);
+        request = discoveryBatch(false, excluded).subscribe(candidates -> {
+            choosingRandom = false;
+            status.setText("");
+            int start = candidates.size() > 1 ? 1 : 0;
+            lastRandomId = candidates.get(start).videoId;
+            clearRandomQueue();
+            randomQueue = candidates;
+            openVideo(candidates, start);
+        }, error -> {
+            Log.w(TAG, "Could not find a random video", error);
+            randomUnavailable();
+        }, () -> {
+            if (choosingRandom) randomUnavailable();
+        });
+    }
+
+    private void loadRandomPage(List<Video> queue) {
+        if (randomPageRequest != null && !randomPageRequest.isDisposed()) return;
+        randomPageRequest = discoveryBatch(false, recentVideos(queue)).subscribe(candidates -> {
+            if (randomQueue != queue || player == null) return;
+            queue.addAll(candidates);
+            player.trimHistory(queue);
+            player.onQueueUpdated(queue, false);
+        }, error -> {
+            Log.w(TAG, "Could not load more random videos", error);
+            if (randomQueue == queue && player != null) player.onQueueUpdated(queue, true);
+        }, () -> {
+            if (randomQueue == queue && player != null) player.onQueueUpdated(queue, true);
+        });
+    }
+
+    private void clearRandomQueue() {
+        if (randomPageRequest != null) randomPageRequest.dispose();
+        randomPageRequest = null;
+        randomQueue = null;
+    }
+
+    private Observable<List<Video>> discoveryBatch(boolean shortOnly, Set<String> excluded) {
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        int topic = random.nextInt(RANDOM_TOPICS.length);
+        int alternate = (topic + 1 + random.nextInt(RANDOM_TOPICS.length - 1)) % RANDOM_TOPICS.length;
+        return onScreen(randomCandidates(service, RANDOM_TOPICS[topic], shortOnly, excluded)
+                .onErrorResumeNext(Observable.empty())
+                .switchIfEmpty(Observable.defer(() -> randomCandidates(service, RANDOM_TOPICS[alternate], shortOnly, excluded))))
+                .map(candidates -> {
+                    Collections.shuffle(candidates, random);
+                    return candidates;
+                });
+    }
+
+    private Observable<List<Video>> randomCandidates(ContentService service, String topic, boolean shortOnly,
+                                                    Set<String> excluded) {
+        int options = SearchOptions.TYPE_VIDEO | (shortOnly ? SearchOptions.DURATION_UNDER_4 : 0);
+        return service.getSearchObserve(shortOnly ? topic + " shorts" : topic, options).map(groups -> {
+            List<Video> candidates = new ArrayList<>();
+            Set<String> ids = new HashSet<>(excluded);
+            for (MediaGroup group : groups) {
+                List<MediaItem> items = group == null ? null : group.getMediaItems();
+                if (items == null) continue;
+                for (MediaItem item : items) {
+                    if (item == null || item.isUpcoming() || item.isLive()) continue;
+                    String id = item.getVideoId();
+                    if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
+                    Video video = Video.from(item);
+                    long duration = SearchFilters.durationOf(video);
+                    // Shorts search cards can omit duration. The player checks their stream metadata before opening.
+                    if (!shortOnly || duration < 60_000) candidates.add(video);
+                }
+            }
+            return candidates;
+        }).filter(candidates -> !candidates.isEmpty()).take(1);
+    }
+
+    private Set<String> recentVideos(List<Video> queue) {
+        Set<String> ids = new HashSet<>();
+        for (int i = Math.max(0, queue.size() - 64); i < queue.size(); i++) ids.add(queue.get(i).videoId);
+        return ids;
+    }
+
+    private void ensureWelcomePlaying() {
+        if (!active || !welcomeEnabled || !welcomeReady || welcomePlayer != null) return;
+        if (welcomeQueue.isEmpty()) {
+            loadWelcomePage();
+        } else {
+            try {
+                welcomePlayer = new DemandPlayer(this, queue -> {
+                    loadWelcomePage();
+                    return welcomeEnabled;
+                });
+                preview.addView(welcomePlayer, 0, new FrameLayout.LayoutParams(-1, -1));
+                welcomePlayer.openAmbient(welcomeQueue);
+            } catch (RuntimeException | LinkageError error) {
+                Log.w(TAG, "Could not start welcome preview", error);
+                releaseWelcomePlayer();
+                welcomeQueue.clear();
+                scheduleWelcomeRetry();
+            }
+        }
+    }
+
+    private void loadWelcomePage() {
+        if (!welcomeEnabled || !active || (welcomeRequest != null && !welcomeRequest.isDisposed())) return;
+        boolean[] delivered = {false};
+        welcomeRequest = Observable.defer(() -> discoveryBatch(true, recentVideos(welcomeQueue))).subscribe(candidates -> {
+            if (!welcomeEnabled) return;
+            delivered[0] = true;
+            welcomeQueue.addAll(candidates.subList(0, Math.min(8, candidates.size())));
+            if (welcomePlayer == null) {
+                ensureWelcomePlaying();
+            } else {
+                welcomePlayer.trimHistory(welcomeQueue);
+                welcomePlayer.onQueueUpdated(welcomeQueue, false);
+            }
+        }, error -> scheduleWelcomeRetry(), () -> {
+            if (!delivered[0]) scheduleWelcomeRetry();
+        });
+    }
+
+    private void scheduleWelcomeRetry() {
+        screen.removeCallbacks(retryWelcome);
+        if (welcomeEnabled && active) screen.postDelayed(retryWelcome, 3_000);
+    }
+
+    private void releaseWelcomePlayer() {
+        if (welcomePlayer != null) {
+            welcomePlayer.release();
+            preview.removeView(welcomePlayer);
+            welcomePlayer = null;
+        }
+    }
+
+    private void stopWelcome() {
+        welcomeEnabled = false;
+        screen.removeCallbacks(retryWelcome);
+        if (welcomeRequest != null) welcomeRequest.dispose();
+        welcomeRequest = null;
+        releaseWelcomePlayer();
+        welcomeQueue.clear();
+        if (welcomeOverlay != null) {
+            preview.removeView(welcomeOverlay);
+            welcomeOverlay = null;
+        }
+    }
+
+    private void randomUnavailable() {
+        choosingRandom = false;
+        status.setText("Couldn’t find a video. Try Random again.");
+    }
+
+    private void cancelRandom() {
+        if (choosingRandom) {
+            cancelRequest();
+            status.setText("");
+        }
+    }
+
+    private void cancelRequest() {
+        if (request != null) request.dispose();
+        request = null;
+        choosingRandom = false;
+        loading = false;
+    }
+
+    private <T> Observable<T> onScreen(Observable<T> source) {
+        return source.timeout(PAGE_TIMEOUT_SECONDS, TimeUnit.SECONDS).observeOn(AndroidSchedulers.mainThread());
+    }
+
+    private void loadMore() {
+        autoPageBudget = 3;
+        if (videoRows.isEmpty()) restoreIndex = 0;
+        loadPage();
+    }
+
+    private void loadPage() {
+        if (loading || section == Section.HOME || (!firstPage && pages.isEmpty())) return;
+        loading = true;
+        failed = false;
+        if (pageAction.hasFocus()) {
+            if (!videoRows.isEmpty()) videoRows.get(Math.min(focusIndex, videoRows.size() - 1)).requestFocus();
+            else firstSideAction().requestFocus();
+        }
+        pageAction.setVisibility(View.GONE);
+        status.setText(firstPage && section == Section.SEARCH ? "Searching YouTube…" : "Loading " + itemLabel() + "…");
+        try {
+            ContentService service = YouTubeServiceManager.instance().getContentService();
+            if (firstPage) {
+                request = onScreen(firstGroups(service))
+                        .subscribe(this::appendGroup, this::searchFailed, () -> {
+                            firstPage = false;
+                            pageComplete();
+                        });
+            } else {
+                MediaGroup previous = pages.getFirst();
+                request = onScreen(service.continueGroupObserve(previous)).subscribe(this::appendGroup,
+                        this::searchFailed, () -> {
+                            pages.removeFirst();
+                            pageComplete();
+                        });
+            }
+        } catch (RuntimeException error) {
+            searchFailed(error);
+        }
+    }
+
+    private void appendGroup(MediaGroup group) {
+        if (group == null) return;
+        if (section == Section.CHANNEL && TextUtils.isEmpty(channelId)) channelId = channelIdFromGroup(group);
+        String next = group.getNextPageKey();
+        if (!TextUtils.isEmpty(next) && knownPages.add(next)) pages.addLast(group);
+        List<MediaItem> items = group.getMediaItems();
+        if (items == null) return;
+        for (MediaItem item : items) {
+            if (item == null) continue;
+            if (isCollectionList()) {
+                appendCollection(item);
+                continue;
+            }
+            if (TextUtils.isEmpty(item.getVideoId())) continue;
+            Video video = Video.from(item);
+            if ((section == Section.SEARCH && !filters.includes(video))
+                    || !seenVideos.add(section == Section.PLAYLIST ? video.videoId + ":" + item.getPlaylistIndex()
+                            : video.videoId)) continue;
+            int index = videos.size();
+            videos.add(video);
+            addVideoRow(video, index);
+        }
+    }
+
+    private void searchFailed(Throwable error) {
+        Log.w(TAG, "Could not load " + itemLabel(), error);
+        loading = false;
+        failed = true;
+        status.setText(error instanceof SortUnavailable ? "Old sorting is unavailable for this channel."
+                : "Couldn’t load " + itemLabel() + ". Try again.");
+        pageAction.setText("Retry");
+        pageAction.setVisibility(View.VISIBLE);
+        if (videoRows.isEmpty() && !fullscreen && browserDialog == null) pageAction.requestFocus();
+        if (player != null) player.onQueueUpdated(videos, true);
+    }
+
+    private void pageComplete() {
+        boolean more = !pages.isEmpty();
+        if (restoreIndex >= 0 && !videoRows.isEmpty() && (restoreIndex < videoRows.size() || !more || autoPageBudget == 0)) {
+            View selected = videoRows.get(Math.min(restoreIndex, videoRows.size() - 1));
+            browserSelection = selected;
+            restoreIndex = -1;
+            if (!fullscreen && browserDialog == null && !preview.hasFocus()) selected.requestFocus();
+        }
+        loading = false;
+        if (more && (videoRows.isEmpty() || restoreIndex >= videoRows.size()
+                || (player != null && player.isWaitingForNext(videos))) && autoPageBudget > 0) {
+            autoPageBudget--;
+            Section current = section;
+            List<Video> list = videos;
+            rows.post(() -> {
+                if (section == current && videos == list && !failed) loadPage();
+            });
+        } else if (player != null) {
+            player.onQueueUpdated(videos, !more || autoPageBudget == 0);
+        }
+        status.setText(videoRows.isEmpty() ? (more ? "No matches in the pages loaded." : "No " + itemLabel() + " found.") : "");
+        pageAction.setText("Load more " + itemLabel());
+        pageAction.setVisibility(more ? View.VISIBLE : View.GONE);
+    }
+
+    private void addVideoRow(Video video, int index) {
+        long length = SearchFilters.durationOf(video);
+        String details = length > 0 ? time(length) : video.badge;
+        String author = video.getAuthor();
+        if (!TextUtils.isEmpty(author)) details = TextUtils.isEmpty(details) ? author : author + "  ·  " + details;
+        View row = mediaRow(video.getTitle(), details, video.getCardImageUrl(), false, () -> openVideo(index));
+        if (section == Section.SEARCH) row.setOnLongClickListener(view -> {
+            openChannel(video.channelId, video.mediaItem, video.videoId, video.getAuthor());
+            return true;
+        });
+        videoRows.add(row);
+        appendRow(row);
+    }
+
+    private View mediaRow(String name, CharSequence details, String artwork, boolean avatar, Runnable click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int padding = dp(this, 9);
+        row.setPadding(padding, dp(this, 5), padding, dp(this, 5));
+        focusSurface(row, true);
+        row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        row.setOnClickListener(view -> click.run());
+        LinearLayout labels = column(this);
+        TextView title = text(this, name, 20, WHITE);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        labels.addView(title);
+        TextView subtitle = text(this, details == null ? "" : details.toString(), 15, MUTED);
+        subtitle.setSingleLine();
+        subtitle.setEllipsize(TextUtils.TruncateAt.END);
+        subtitle.setVisibility(TextUtils.isEmpty(details) ? View.GONE : View.VISIBLE);
+        labels.addView(subtitle);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setBackground(surface(this, DARK, BORDER));
+        LinearLayout.LayoutParams imageLayout = new LinearLayout.LayoutParams(dp(this, avatar ? 63 : 112), dp(this, 63));
+        imageLayout.setMarginStart(dp(this, 10));
+        row.addView(image, imageLayout);
+        int placeholder = avatar ? R.drawable.ondemand_profile : R.drawable.ondemand_banner;
+        Glide.with(this).load(artwork).fitCenter().dontAnimate()
+                .placeholder(placeholder).error(placeholder).into(image);
+        row.setTag(image);
+        row.setOnFocusChangeListener((view, selected) -> {
+            title.setTextColor(selected ? DARK : WHITE);
+            subtitle.setTextColor(selected ? DARK : MUTED);
+            if (selected) {
+                int index = videoRows.indexOf(row);
+                if (index >= 0) focusIndex = index;
+                browserSelection = row;
+                if (!loading && !failed && !pages.isEmpty() && index >= 0
+                        && index >= videoRows.size() - 3) loadMore();
+            }
+        });
+        return row;
+    }
+
+    private void appendRow(View row) {
+        insertRow(row, rows.getChildCount());
+    }
+
+    private void insertRow(View row, int index) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(this, 4);
+        rows.addView(row, index, params);
+    }
+
+    private void clearRows() {
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            Object tag = rows.getChildAt(i).getTag();
+            if (tag instanceof ImageView) Glide.with(this).clear((ImageView) tag);
+        }
+        rows.removeAllViews();
+        browserSelection = null;
+    }
+
+    private void openVideo(int index) {
+        openVideo(videos, index);
+    }
+
+    private void openVideo(List<Video> queue, int index) {
+        stopWelcome();
+        if (queue != randomQueue) clearRandomQueue();
+        boolean sameVideo = player != null && player.hasQueueItem(queue, index);
+        try {
+            if (player == null) {
+                player = new DemandPlayer(this, this::requestNextPage);
+                screen.addView(player, new FrameLayout.LayoutParams(-1, -1));
+            }
+            expandPlayer();
+            if (!sameVideo) player.open(queue, index, queue == randomQueue);
+        } catch (RuntimeException | LinkageError error) {
+            Log.e(TAG, "Could not start playback", error);
+            releasePlayer();
+            browser.setVisibility(View.VISIBLE);
+            if (browserSelection != null) browserSelection.requestFocus();
+            browserDialog = choices(this, "Couldn’t start playback", new CharSequence[]{"Retry", "Close"}, 1,
+                    choice -> {
+                        if (choice == 0) screen.post(() -> openVideo(queue, index));
+                    }, () -> browserDialog = null);
+        }
+    }
+
+    private void expandPlayer() {
+        if (fullscreen) return;
+        playbackReturnFocus = rows.hasFocus() ? getCurrentFocus() : browserSelection;
+        playbackScrollY = scroll.getScrollY();
+        fullscreen = true;
+        browser.setVisibility(View.INVISIBLE);
+        player.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+        player.setFullscreen(true);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void dockPlayer() {
+        fullscreen = false;
+        player.setFullscreen(false);
+        positionDock();
+        setPreviewAvailable(true);
+        browser.setVisibility(View.VISIBLE);
+        if (playbackReturnFocus != null && playbackReturnFocus.getParent() == rows) {
+            playbackReturnFocus.requestFocus();
+            scroll.scrollTo(0, playbackScrollY);
+        } else if (browserSelection != null) {
+            browserSelection.requestFocus();
+        } else {
+            firstSideAction().requestFocus();
+        }
+        playbackReturnFocus = null;
+    }
+
+    private void positionDock() {
+        if (fullscreen || preview.getWidth() == 0 || player == null) return;
+        Rect frame = new Rect(preview.getPaddingLeft(), preview.getPaddingTop(),
+                preview.getWidth() - preview.getPaddingRight(), preview.getHeight() - preview.getPaddingBottom());
+        screen.offsetDescendantRectToMyCoords(preview, frame);
+        // Foreground playback keeps its surface when switching between fullscreen and docked.
+
+        FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(frame.width(), frame.height(),
+                Gravity.TOP | Gravity.LEFT);
+        dock.leftMargin = frame.left;
+        dock.topMargin = frame.top;
+        player.setLayoutParams(dock);
+    }
+
+    private void stopPlayer() {
+        clearRandomQueue();
+        releasePlayer();
+    }
+
+    private void releasePlayer() {
+        if (player == null) return;
+        player.release();
+        screen.removeView(player);
+        player = null;
+        fullscreen = false;
+        setPreviewAvailable(false);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (player != null && player.handleKey(event)) return true;
+        if (!fullscreen && event.getAction() == KeyEvent.ACTION_DOWN) {
+            boolean fromRows = rows.hasFocus() || pageAction.hasFocus();
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && fromRows) {
+                if (preview.isEnabled()) return preview.requestFocus();
+                return firstSideAction().requestFocus();
+            }
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP && rows.hasFocus()
+                    && rows.getChildCount() > 0 && rows.getChildAt(0).hasFocus()) return profile.requestFocus();
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && profile.hasFocus()) {
+                if (browserSelection != null) return browserSelection.requestFocus();
+                return firstSideAction().requestFocus();
+            }
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT && !fromRows && browserSelection != null) {
+                return browserSelection.requestFocus();
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public void onBackPressed() {
+        if (fullscreen) {
+            if (!player.dismissOverlay()) dockPlayer();
+        } else if (parentPage != null) {
+            restoreParent();
+        } else if (section == Section.SEARCH) {
+            String previousQuery = query;
+            showHome(origin);
+            openSearch(previousQuery);
+        } else if (section != Section.HOME) {
+            Section previous = section;
+            showHome(null);
+            if (previous == Section.CHANNELS) homeChannels.requestFocus();
+            if (previous == Section.PLAYLISTS) homePlaylists.requestFocus();
+        } else {
+            finish();
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        active = true;
+        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(true);
+        if (player != null) player.resume();
+        if (welcomePlayer != null) {
+            welcomePlayer.resume();
+            if (welcomePlayer.isWaitingForNext(welcomeQueue)) loadWelcomePage();
+        } else if (welcomeQueue.isEmpty()) {
+            loadWelcomePage();
+        } else {
+            ensureWelcomePlaying();
+        }
+    }
+
+    @Override protected void onStop() {
+        active = false;
+        if (welcomeOverlay != null) welcomeOverlay.setAudioEnabled(false);
+        screen.removeCallbacks(retryWelcome);
+        if (welcomePlayer != null) welcomePlayer.suspend();
+        if (player != null) player.suspend();
+        super.onStop();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString("query", section == Section.SEARCH ? query : null);
+        state.putString("origin", origin);
+        state.putInt("row", focusIndex);
+        state.putInt("duration", filters.duration);
+        state.putInt("date", filters.date);
+        state.putInt("priority", filters.priority);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onDestroy() {
+        query = null;
+        cancelRequest();
+        if (signInRequest != null) signInRequest.dispose();
+        if (browserDialog != null) browserDialog.dismiss();
+        stopWelcome();
+        stopPlayer();
+        super.onDestroy();
+    }
+}

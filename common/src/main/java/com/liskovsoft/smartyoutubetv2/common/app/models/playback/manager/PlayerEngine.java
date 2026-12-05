@@ -1,34 +1,17 @@
 package com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager;
 
-import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 
-import java.io.InputStream;
 import java.util.List;
 
-public interface PlayerEngine extends PlayerConstants {
-    void openSabr(MediaItemFormatInfo formatInfo);
-    void openDash(MediaItemFormatInfo formatInfo);
-    void openDash(InputStream dashManifest);
-    void openDashUrl(String dashManifestUrl);
-    void openHlsUrl(String hlsPlaylistUrl);
-    void openUrlList(List<String> urlList);
-    void openMerged(MediaItemFormatInfo formatInfo, String hlsPlaylistUrl);
-    void openMerged(InputStream dashManifest, String hlsPlaylistUrl);
-    long getPositionMs();
+public interface PlayerEngine extends PlayerConstants, StreamTarget, PlaybackRecoveryState {
     void setPositionMs(long positionMs);
-    long getDurationMs();
     void setPlayWhenReady(boolean play);
-    boolean getPlayWhenReady();
-    boolean isPlaying();
     boolean isLoading();
-    List<FormatItem> getVideoFormats();
     List<FormatItem> getAudioFormats();
     List<FormatItem> getSubtitleFormats();
     void setFormat(FormatItem option);
-    FormatItem getVideoFormat();
     FormatItem getAudioFormat();
-    FormatItem getSubtitleFormat();
     boolean isEngineInitialized();
     void restartEngine();
     void reloadPlayback();
@@ -49,5 +32,4 @@ public interface PlayerEngine extends PlayerConstants {
     void setRotationAngle(int angle);
     void setVideoFlipEnabled(boolean enabled);
     void setVideoGravity(int gravity);
-    Throwable getUnthrownError();
 }

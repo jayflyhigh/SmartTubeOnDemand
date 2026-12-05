@@ -1,0 +1,10 @@
+<resources>
+    <string name="on_demand_app_name">YouTube On Demand</string>
+    <style name="OnDemandTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">#081733</item>
+        <item name="android:colorAccent">#FFDB52</item>
+        <item name="android:colorBackground">#081733</item>
+        <item name="android:navigationBarColor">#081733</item>
+    </style>
+</resources>

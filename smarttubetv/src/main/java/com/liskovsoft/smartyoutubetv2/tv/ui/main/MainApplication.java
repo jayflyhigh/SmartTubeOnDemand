@@ -1,6 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.main;
 
-import android.os.Build.VERSION;
+import com.liskovsoft.sharedutils.prefs.GlobalPreferences;
 
 import androidx.annotation.NonNull;
 import androidx.multidex.MultiDexApplication;
@@ -10,31 +10,13 @@ import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.BrowseSection;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
-import com.liskovsoft.smartyoutubetv2.common.app.views.AddDeviceView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.ChannelUploadsView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.ChannelView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.SearchView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.SignInView;
-import com.liskovsoft.smartyoutubetv2.common.app.views.SplashView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
-import com.liskovsoft.smartyoutubetv2.common.app.views.WebBrowserView;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.ExoMediaSourceFactory;
 import com.liskovsoft.smartyoutubetv2.common.prefs.NetworkData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
-import com.liskovsoft.smartyoutubetv2.tv.ui.adddevice.AddDeviceActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.browse.BrowseActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.channel.ChannelActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.channeluploads.ChannelUploadsActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.AppDialogActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.AppDialogActivityOpaque;
-import com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.search.tags.SearchTagsActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.signin.SignInActivity;
-import com.liskovsoft.smartyoutubetv2.tv.ui.webbrowser.WebBrowserActivity;
 
 import org.conscrypt.Conscrypt;
 
@@ -85,7 +67,7 @@ public class MainApplication extends MultiDexApplication implements Configuratio
         }
 
         setupGlobalExceptionHandler();
-        setupViewManager();
+        GlobalPreferences.instance(this);
         // A live stream with only a SABR URL is asked its head over it, before the player exists (e.g. a prefetch)
         ExoMediaSourceFactory.installSabrLiveHead();
     }
@@ -99,47 +81,6 @@ public class MainApplication extends MultiDexApplication implements Configuratio
     @Override
     public Configuration getWorkManagerConfiguration() {
         return new Configuration.Builder().build();
-    }
-
-    private void setupViewManager() {
-        ViewManager viewManager = ViewManager.instance(this);
-
-        Class<? extends AppDialogActivity> dialogClass = getDialogClass();
-
-        viewManager.setRoot(BrowseActivity.class);
-        viewManager.register(SplashView.class, SplashActivity.class); // no parent, because it's root activity
-        viewManager.register(BrowseView.class, BrowseActivity.class); // no parent, because it's root activity
-        viewManager.register(PlaybackView.class, PlaybackActivity.class, BrowseActivity.class);
-        viewManager.register(AppDialogView.class, dialogClass, BrowseActivity.class);
-        viewManager.register(SearchView.class, SearchTagsActivity.class, BrowseActivity.class);
-        viewManager.register(SignInView.class, SignInActivity.class, BrowseActivity.class);
-        viewManager.register(AddDeviceView.class, AddDeviceActivity.class, BrowseActivity.class);
-        viewManager.register(ChannelView.class, ChannelActivity.class, BrowseActivity.class);
-        viewManager.register(ChannelUploadsView.class, ChannelUploadsActivity.class, BrowseActivity.class);
-        viewManager.register(WebBrowserView.class, WebBrowserActivity.class, BrowseActivity.class);
-    }
-
-    /**
-     * Fix for the 'IllegalStateException: Only fullscreen opaque activities can request orientation'
-     */
-    private static Class<? extends AppDialogActivity> getDialogClass() {
-        Class<? extends AppDialogActivity> dialogClass;
-
-        if (VERSION.SDK_INT == 26
-                && Helpers.equalsAny(Helpers.getCrashlyticsDeviceName(),
-                "4S806_Z51S1 (Panasonic)",
-                "5S72Z_G20S (Panasonic)",
-                "9S60Z_ZQ21S (Panasonic)",
-                "Android Smart TV (MStar)",
-                "Xgimi TV (Xgimi Technology Co.,Ltd)",
-                "XGIMI TV (Xgimi Technology Co.,Ltd)"
-        )) {
-            // The fix: Only fullscreen opaque activities can request orientation
-            dialogClass = AppDialogActivityOpaque.class;
-        } else {
-            dialogClass = AppDialogActivity.class;
-        }
-        return dialogClass;
     }
 
     private void setupGlobalExceptionHandler() {

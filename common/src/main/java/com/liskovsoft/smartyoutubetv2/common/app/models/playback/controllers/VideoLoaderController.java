@@ -298,27 +298,7 @@ public class VideoLoaderController extends BasePlayerController {
             // 18+ video or the video is hidden/removed
             player.showOverlay(true);
             loadNextVideo(5_000);
-        } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats() && !preferSabrLive(formatInfo)) {
-            Log.d(TAG, "Loading regular video in dash format...");
-
-            if (getPlayerTweaksData().isHighBitrateFormatsEnabled() && formatInfo.hasExtendedHlsFormats()) {
-                player.openMerged(formatInfo, formatInfo.getHlsManifestUrl());
-            } else {
-                player.openDash(formatInfo);
-            }
-        } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsSabrFormats()) {
-            Log.d(TAG, "Loading video in sabr format...");
-            player.openSabr(formatInfo);
-        } else if (acceptDashLive(formatInfo)) {
-            Log.d(TAG, "Loading live video (current or past live stream) in dash format...");
-            player.openDashUrl(formatInfo.getDashManifestUrl());
-        } else if (formatInfo.isLive() && formatInfo.containsHlsUrl()) {
-            Log.d(TAG, "Loading live video (current or past live stream) in hls format...");
-            player.openHlsUrl(formatInfo.getHlsManifestUrl());
-        } else if (formatInfo.containsUrlFormats()) {
-            Log.d(TAG, "Loading url list video. This is always LQ...");
-            player.openUrlList(formatInfo.createUrlList());
-        } else {
+        } else if (!PlaybackStreams.open(getContext(), player, formatInfo)) {
             Log.d(TAG, "Empty format info received. Seems future live translation. No video data to pass to the player.");
             player.setTitle(formatInfo.getPlayabilityReason());
             player.showProgressBar(false);
@@ -491,38 +471,6 @@ public class VideoLoaderController extends BasePlayerController {
             Log.e(TAG, "VideoGroup is null or empty. Can't restart playlist.");
             stopPlayback();
         }
-    }
-
-    private boolean acceptAdaptiveFormats(MediaItemFormatInfo formatInfo) {
-        if (getPlayerData().isLegacyCodecsForced() && formatInfo.containsUrlFormats()) {
-            return false;
-        }
-
-        if (getPlayerTweaksData().isHlsStreamsForced() && formatInfo.isLive() && formatInfo.containsHlsUrl()) {
-            return false;
-        }
-
-        if (formatInfo.isLive() && getPlayerTweaksData().isDashUrlStreamsForced() && formatInfo.containsDashUrl()) {
-            return false;
-        }
-
-        if (formatInfo.isLive() && getPlayerTweaksData().isHlsStreamsForced() && formatInfo.containsHlsUrl()) {
-            return false;
-        }
-
-        return true;
-    }
-
-    private boolean preferSabrLive(MediaItemFormatInfo formatInfo) {
-        return getMediaServiceData().isSabrLiveEnabled() && formatInfo.isLive() && formatInfo.containsSabrFormats();
-    }
-
-    private boolean acceptDashLive(MediaItemFormatInfo formatInfo) {
-        if (getPlayerTweaksData().isHlsStreamsForced() && formatInfo.isLive() && formatInfo.containsHlsUrl()) {
-            return false;
-        }
-
-        return formatInfo.isLive() && formatInfo.containsDashUrl();
     }
 
     @Override
