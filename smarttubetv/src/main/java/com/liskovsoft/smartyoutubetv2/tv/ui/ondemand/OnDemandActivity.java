@@ -30,6 +30,7 @@ import android.widget.TextView;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestBuilder;
 import com.liskovsoft.mediaserviceinterfaces.ContentService;
+import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.SignInService;
 import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
@@ -67,6 +68,7 @@ import java.util.regex.Pattern;
 import io.reactivex.Observable;
 import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.Disposable;
+import io.reactivex.schedulers.Schedulers;
 
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
@@ -163,6 +165,7 @@ public final class OnDemandActivity extends Activity {
     private ScrollView scroll;
     private LinearLayout rows;
     private TextView heading;
+    private TextView channelChip;
     private TextView status;
     private TextView retryAction;
     private LinearLayout searchHeader;
@@ -327,6 +330,20 @@ public final class OnDemandActivity extends Activity {
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setPadding(0, 0, 0, dp(this, 8));
         left.addView(heading);
+
+        channelChip = action(this, "", () -> {});
+        channelChip.setSingleLine(true);
+        channelChip.setEllipsize(TextUtils.TruncateAt.END);
+        channelChip.setOnClickListener(null);
+        channelChip.setClickable(false);
+        channelChip.setOnLongClickListener(view -> {
+            toggleCurrentChannel();
+            return true;
+        });
+        LinearLayout.LayoutParams chipSlot = new LinearLayout.LayoutParams(-2, -2);
+        chipSlot.bottomMargin = dp(this, 8);
+        left.addView(channelChip, chipSlot);
+        channelChip.setVisibility(View.GONE);
 
         searchHeader = new LinearLayout(this);
         searchHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -863,8 +880,12 @@ public final class OnDemandActivity extends Activity {
         else saved.remove(index);
         persistSaved();
 
+        showTransientConfirmation(added ? "Added to YouTube TV" : "Deleted from YouTube TV");
+    }
+
+    private void showTransientConfirmation(String message) {
         Dialog confirmation = dialog(this);
-        LinearLayout panel = dialogPanel(this, added ? "Added to YouTube TV" : "Deleted from YouTube TV");
+        LinearLayout panel = dialogPanel(this, message);
         showDialog(confirmation, panel);
         screen.postDelayed(() -> {
             if (confirmation.isShowing()) confirmation.dismiss();
@@ -1044,7 +1065,10 @@ public final class OnDemandActivity extends Activity {
 
     private void updateActions() {
         boolean searching = section == Section.SEARCH;
-        heading.setVisibility(searching || section == Section.HOME ? View.GONE : View.VISIBLE);
+        boolean channelPage = section == Section.CHANNEL;
+        heading.setVisibility(searching || channelPage || section == Section.HOME ? View.GONE : View.VISIBLE);
+        channelChip.setVisibility(channelPage ? View.VISIBLE : View.GONE);
+        if (channelPage) channelChip.setText(heading.getText());
         searchHeader.setVisibility(searching ? View.VISIBLE : View.GONE);
         if (searching) searchTerm.setText(query);
         sort.setVisibility(section == Section.CHANNEL ? View.VISIBLE : View.GONE);
@@ -1175,20 +1199,48 @@ public final class OnDemandActivity extends Activity {
         TextView cancel = action(this, "Cancel", confirm::dismiss);
         panel.addView(cancel);
         panel.addView(action(this, button + " " + kind, () -> {
-            String key = entry.key();
-            if (add) {
-                localLibrary.put(key, entry);
-                hiddenLibrary.remove(key);
-            } else {
-                localLibrary.remove(key);
-                hiddenLibrary.add(key);
-            }
-            saveLibrary("local_library", localLibrary);
+            setInLibrary(entry, add);
             confirm.dismiss();
             openLibrary(entry.channel ? Section.CHANNELS : Section.PLAYLISTS);
         }));
         showDialog(confirm, panel);
         cancel.requestFocus();
+    }
+
+    private void setInLibrary(LibraryItem entry, boolean add) {
+        String key = entry.key();
+        if (add) {
+            localLibrary.put(key, entry);
+            hiddenLibrary.remove(key);
+        } else {
+            localLibrary.remove(key);
+            hiddenLibrary.add(key);
+        }
+        saveLibrary("local_library", localLibrary);
+    }
+
+    private void toggleCurrentChannel() {
+        if (section != Section.CHANNEL || browserDialog != null) return;
+        LibraryItem entry;
+        if (collectionItem != null && collectionItem.getType() == MediaItem.TYPE_CHANNEL) {
+            entry = new LibraryItem(true, collectionItem);
+        } else if (!TextUtils.isEmpty(channelId)) {
+            Video channel = new Video();
+            channel.itemType = MediaItem.TYPE_CHANNEL;
+            channel.title = heading.getText().toString();
+            channel.channelId = channelId;
+            entry = new LibraryItem(true, channel.toMediaItem());
+        } else {
+            showTransientConfirmation("Channel unavailable");
+            return;
+        }
+        if (entry.key() == null) {
+            showTransientConfirmation("Channel unavailable");
+            return;
+        }
+        boolean add = !isAlreadyInLibrary(entry);
+        setInLibrary(entry, add);
+        showTransientConfirmation(add ? "Channel Added" : "Channel Deleted");
     }
 
     private boolean isAlreadyInLibrary(LibraryItem entry) {
@@ -1999,7 +2051,23 @@ public final class OnDemandActivity extends Activity {
 
     private void showVideoActions(Video video) {
         Dialog dialog = dialog(this);
-        LinearLayout panel = dialogPanel(this, "Video Options");
+        LinearLayout panel = dialogPanel(this, video.getTitle());
+        TextView videoTitle = (TextView) panel.getChildAt(0);
+        videoTitle.setMaxLines(3);
+        videoTitle.setEllipsize(TextUtils.TruncateAt.END);
+        int descriptionHeight = Math.min(dp(this, 240), screen.getHeight() / 2);
+        ScrollView descriptionScroll = new ScrollView(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int limit = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED ? descriptionHeight
+                        : Math.min(descriptionHeight, MeasureSpec.getSize(height));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+            }
+        };
+        descriptionScroll.setFocusable(true);
+        TextView description = text(this, TextUtils.isEmpty(video.description) ? "Loading description…" : video.description, 16, WHITE);
+        description.setPadding(0, 0, dp(this, 6), dp(this, 10));
+        descriptionScroll.addView(description);
+        panel.addView(descriptionScroll, new LinearLayout.LayoutParams(-1, -2));
         TextView channel = action(this, "Go to Channel", () -> {
             dialog.dismiss();
             openChannel(video.channelId, video.mediaItem, video.videoId, video.getAuthor());
@@ -2007,6 +2075,32 @@ public final class OnDemandActivity extends Activity {
         panel.addView(channel);
         showDialog(dialog, panel);
         channel.requestFocus();
+        if (!TextUtils.isEmpty(video.description)) return;
+
+        String unavailable = "Description unavailable";
+        MediaItemService mediaItems = YouTubeServiceManager.instance().getMediaItemService();
+        Disposable lookup = Observable.defer(() -> mediaItems.getMetadataObserve(video.videoId))
+                .take(1)
+                .filter(metadata -> !TextUtils.isEmpty(metadata.getDescription()))
+                .map(metadata -> metadata.getDescription())
+                .onErrorResumeNext(Observable.empty())
+                .switchIfEmpty(Observable.defer(() -> mediaItems.getFormatInfoObserve(video.videoId))
+                        .take(1)
+                        .filter(format -> !TextUtils.isEmpty(format.getDescription()))
+                        .map(format -> format.getDescription()))
+                .timeout(12, TimeUnit.SECONDS)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .defaultIfEmpty(unavailable)
+                .subscribe(value -> {
+                    if (dialog.isShowing()) description.setText(value);
+                }, error -> {
+                    if (dialog.isShowing()) description.setText(unavailable);
+                });
+        dialog.setOnDismissListener(ignored -> {
+            lookup.dispose();
+            if (browserDialog == dialog) browserDialog = null;
+        });
     }
 
     private View mediaRow(String name, CharSequence details, String artwork, boolean avatar, Runnable click) {
@@ -2178,14 +2272,16 @@ public final class OnDemandActivity extends Activity {
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP && rows.hasFocus()
                     && rows.getChildCount() > 0 && rows.getChildAt(0).hasFocus()) {
-                return (section == Section.SEARCH ? searchTerm : profile).requestFocus();
+                if (section == Section.SEARCH) return searchTerm.requestFocus();
+                if (section == Section.CHANNEL) return channelChip.requestFocus();
+                return profile.requestFocus();
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && !failed && !pages.isEmpty()
                     && rows.getChildCount() > 0 && rows.getChildAt(rows.getChildCount() - 1).hasFocus()) {
                 if (!loading) loadMore();
                 return true;
             }
-            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && searchHeader.hasFocus()) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && (searchHeader.hasFocus() || channelChip.hasFocus())) {
                 if (browserSelection != null) return browserSelection.requestFocus();
                 if (rows.getChildCount() > 0) return rows.getChildAt(0).requestFocus();
             }

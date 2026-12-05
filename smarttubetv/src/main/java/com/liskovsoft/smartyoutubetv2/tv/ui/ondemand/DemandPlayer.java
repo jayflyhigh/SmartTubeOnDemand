@@ -242,10 +242,15 @@ final class DemandPlayer extends FrameLayout {
         progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 28), 1));
         play.setNextFocusRightId(timeline.getId());
 
-        shortcuts = new LinearLayout(activity);
+        shortcuts = new LinearLayout(activity) {
+            @Override protected void onMeasure(int width, int height) {
+                int compactWidth = Math.min(MeasureSpec.getSize(width), dp(activity, 620));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(compactWidth, MeasureSpec.EXACTLY), height);
+            }
+        };
         shortcuts.setGravity(Gravity.CENTER);
         shortcuts.setBackground(surface(activity, DARK, BORDER));
-        shortcuts.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
+        shortcuts.setPadding(dp(activity, 5), dp(activity, 3), dp(activity, 5), dp(activity, 3));
         LayoutParams shortcutPlacement = new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         shortcutPlacement.setMargins(sideInset, dp(activity, 18), sideInset, 0);
