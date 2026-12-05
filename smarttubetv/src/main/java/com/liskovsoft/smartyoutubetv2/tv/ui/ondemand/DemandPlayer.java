@@ -149,7 +149,7 @@ final class DemandPlayer extends FrameLayout {
         controls = column(activity);
         controls.setBackground(surface(activity, DARK, BORDER));
         int pad = dp(activity, 10);
-        controls.setPadding(pad, dp(activity, 6), pad, dp(activity, 6));
+        controls.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
         int availableWidth = getResources().getDisplayMetrics().widthPixels - dp(activity, 48);
         int cardWidth = Math.min(dp(activity, 520), availableWidth);
         LayoutParams overlay = new LayoutParams(cardWidth, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -161,7 +161,7 @@ final class DemandPlayer extends FrameLayout {
         controls.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout videoInfo = column(activity);
         header.addView(videoInfo, new LinearLayout.LayoutParams(0, -2, 1));
-        title = text(activity, "", 18, WHITE);
+        title = text(activity, "", 16, WHITE);
         title.setIncludeFontPadding(false);
         title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         title.setSingleLine(true);
@@ -184,10 +184,14 @@ final class DemandPlayer extends FrameLayout {
         releaseDate.setMaxWidth(dp(activity, 180));
         metadata.addView(releaseDate);
         header.addView(status);
+        elapsedTime = text(activity, "", 13, MUTED);
+        elapsedTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        elapsedTime.setPadding(dp(activity, 8), 0, 0, 0);
+        header.addView(elapsedTime);
 
         LinearLayout progress = new LinearLayout(activity);
         progress.setGravity(Gravity.CENTER_VERTICAL);
-        progress.setPadding(0, dp(activity, 3), 0, dp(activity, 3));
+        progress.setPadding(0, dp(activity, 2), 0, dp(activity, 2));
         controls.addView(progress, new LinearLayout.LayoutParams(-1, -2));
         play = action(activity, "", this::toggle);
         play.setMinHeight(dp(activity, 28));
@@ -207,7 +211,7 @@ final class DemandPlayer extends FrameLayout {
         timeline.setProgressDrawable(timelineLayers);
         timeline.setThumb(null);
         timeline.setSplitTrack(false);
-        timeline.setPadding(dp(activity, 8), 0, dp(activity, 8), 0);
+        timeline.setPadding(dp(activity, 6), 0, dp(activity, 2), 0);
         timeline.setOnFocusChangeListener((view, focused) ->
                 view.setBackground(surface(activity, DARK, focused ? YELLOW : Color.TRANSPARENT)));
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -218,9 +222,6 @@ final class DemandPlayer extends FrameLayout {
             }
         });
         progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 28), 1));
-        elapsedTime = text(activity, "", 13, MUTED);
-        elapsedTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        progress.addView(elapsedTime, new LinearLayout.LayoutParams(dp(activity, 52), -2));
         play.setNextFocusRightId(timeline.getId());
 
         LinearLayout settings = new LinearLayout(activity);
@@ -772,6 +773,9 @@ final class DemandPlayer extends FrameLayout {
             if (key == KeyEvent.KEYCODE_DPAD_DOWN && down) {
                 keepControlsOpen = true;
                 showControls();
+                if ((!visible || focused == timeline || focused == play) && next.isShown() && next.requestFocus()) {
+                    return true;
+                }
                 if (!visible) return true;
             }
             if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
