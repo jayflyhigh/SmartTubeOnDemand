@@ -74,6 +74,8 @@ final class DemandPlayer extends FrameLayout {
     private final Activity activity;
     private final PlayerView picture;
     private final LinearLayout controls;
+    private final LinearLayout shortcuts;
+    private final TextView speedButton;
     private final TextView title;
     private final TextView status;
     private final TextView elapsedTime;
@@ -224,18 +226,22 @@ final class DemandPlayer extends FrameLayout {
         progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 28), 1));
         play.setNextFocusRightId(timeline.getId());
 
-        LinearLayout settings = new LinearLayout(activity);
-        settings.setGravity(Gravity.CENTER);
-        controls.addView(settings, new LinearLayout.LayoutParams(-1, -2));
-        previous = iconButton(settings, "Previous", R.drawable.ondemand_previous, () -> step(-1));
-        next = iconButton(settings, "Next", R.drawable.ondemand_next, () -> step(1));
-        TextView speedButton = iconButton(settings, "Speed", R.drawable.ondemand_speed, this::speed);
-        iconButton(settings, "Quality", R.drawable.ondemand_quality, this::quality);
-        iconButton(settings, "Captions", R.drawable.ondemand_captions, this::captions);
-        autoplayButton = iconButton(settings, "Autoplay On", R.drawable.ondemand_autoplay, this::toggleAutoplay);
-        retry = button(settings, "Retry", this::retryManually);
-        timeline.setNextFocusDownId(speedButton.getId());
-        play.setNextFocusDownId(speedButton.getId());
+        shortcuts = new LinearLayout(activity);
+        shortcuts.setGravity(Gravity.CENTER);
+        shortcuts.setBackground(surface(activity, DARK, BORDER));
+        shortcuts.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
+        LayoutParams shortcutPlacement = new LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        shortcutPlacement.setMargins(sideInset, dp(activity, 18), sideInset, 0);
+        addView(shortcuts, shortcutPlacement);
+        shortcuts.setVisibility(GONE);
+        previous = iconButton(shortcuts, "Previous", R.drawable.ondemand_previous, () -> step(-1));
+        next = iconButton(shortcuts, "Next", R.drawable.ondemand_next, () -> step(1));
+        speedButton = iconButton(shortcuts, "Speed", R.drawable.ondemand_speed, this::speed);
+        iconButton(shortcuts, "Quality", R.drawable.ondemand_quality, this::quality);
+        iconButton(shortcuts, "Captions", R.drawable.ondemand_captions, this::captions);
+        autoplayButton = iconButton(shortcuts, "Autoplay On", R.drawable.ondemand_autoplay, this::toggleAutoplay);
+        retry = button(header, "Retry", this::retryManually);
         retry.setVisibility(GONE);
 
         recovery = new ErrorFixerController() {
@@ -355,7 +361,6 @@ final class DemandPlayer extends FrameLayout {
         glyph.setTintList(button.getTextColors());
         button.setCompoundDrawablesRelative(glyph, null, null, null);
         button.setCompoundDrawablePadding(dp(activity, 4));
-        button.setNextFocusUpId(timeline.getId());
         return button;
     }
 
@@ -398,6 +403,7 @@ final class DemandPlayer extends FrameLayout {
         setFocusable(expanded);
         setDescendantFocusability(expanded ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
         hideControls();
+        hideShortcuts();
         if (expanded) {
             requestFocus();
             if (failed) showControls();
@@ -620,7 +626,10 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(false);
         recovery.onFinish();
         status.setText(message);
-        if (fullscreen) showControls();
+        if (fullscreen) {
+            hideShortcuts();
+            showControls();
+        }
         refresh();
         if (fullscreen) retry.requestFocus();
     }
@@ -714,7 +723,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void showControls() {
-        if (!fullscreen) return;
+        if (!fullscreen || shortcuts.getVisibility() == VISIBLE) return;
         resetControlsTimeout();
         if (controls.getVisibility() != VISIBLE || !controls.hasFocus()) {
             controls.setVisibility(VISIBLE);
@@ -731,25 +740,43 @@ final class DemandPlayer extends FrameLayout {
     private void hideControls() {
         keepControlsOpen = false;
         removeCallbacks(hideInactiveControls);
-        if (fullscreen && controls.hasFocus()) {
-            setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
-            requestFocus();
-            setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
-        }
+        if (fullscreen && controls.hasFocus()) focusPlayer();
         controls.setVisibility(GONE);
         updateCaptionPosition();
+    }
+
+    private void showShortcuts() {
+        if (shortcuts.getVisibility() == VISIBLE) return;
+        hideControls();
+        shortcuts.setVisibility(VISIBLE);
+        if (!next.isShown() || !next.requestFocus()) speedButton.requestFocus();
+    }
+
+    private void hideShortcuts() {
+        if (fullscreen && shortcuts.hasFocus()) focusPlayer();
+        shortcuts.setVisibility(GONE);
+    }
+
+    private void focusPlayer() {
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        requestFocus();
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
     }
 
     private void updateCaptionPosition() {
         if (picture.getSubtitleView() != null) {
             picture.getSubtitleView().setBottomPaddingFraction(
-                    fullscreen && controls.getVisibility() == VISIBLE ? 0.23f : 0.08f);
+                    fullscreen && controls.getVisibility() == VISIBLE ? 0.18f : 0.08f);
         }
     }
 
     boolean dismissOverlay() {
         if (menu != null) {
             menu.dismiss();
+            return true;
+        }
+        if (shortcuts.getVisibility() == VISIBLE) {
+            hideShortcuts();
             return true;
         }
         if (controls.getVisibility() != VISIBLE) return false;
@@ -761,30 +788,35 @@ final class DemandPlayer extends FrameLayout {
         int key = event.getKeyCode();
         if (fullscreen) {
             boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-            boolean visible = controls.getVisibility() == VISIBLE;
+            boolean timelineVisible = controls.getVisibility() == VISIBLE;
+            boolean shortcutsVisible = shortcuts.getVisibility() == VISIBLE;
             View focused = findFocus();
-            if ((key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
-                    && (!visible || focused == timeline)) {
+            if (key == KeyEvent.KEYCODE_DPAD_UP) {
+                if (down) showShortcuts();
+                return true;
+            }
+            if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down) {
+                    hideShortcuts();
+                    keepControlsOpen = true;
+                    showControls();
+                }
+                return true;
+            }
+            if (!shortcutsVisible && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && (!timelineVisible || focused == timeline)) {
                 if (down) {
                     showControls();
                     seek(key == KeyEvent.KEYCODE_DPAD_LEFT ? -10_000 : 10_000);
                 }
                 return true;
             }
-            if (key == KeyEvent.KEYCODE_DPAD_DOWN && down) {
-                keepControlsOpen = true;
-                showControls();
-                if ((!visible || focused == timeline || focused == play) && next.isShown() && next.requestFocus()) {
-                    return true;
-                }
-                if (!visible) return true;
-            }
-            if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
-                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER) && (!visible || focused == timeline || focused == play)) {
+            if (!shortcutsVisible && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER) && (!timelineVisible || focused == timeline || focused == play)) {
                 if (down && event.getRepeatCount() == 0) toggle();
                 return true;
             }
-            if (visible && down) resetControlsTimeout();
+            if (timelineVisible && down) resetControlsTimeout();
         }
         switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
