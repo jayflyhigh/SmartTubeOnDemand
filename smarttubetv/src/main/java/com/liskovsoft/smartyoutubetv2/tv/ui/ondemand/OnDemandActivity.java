@@ -1915,8 +1915,10 @@ public final class OnDemandActivity extends Activity {
                 continue;
             }
             if (TextUtils.isEmpty(item.getVideoId())) continue;
+            if (section == Section.SEARCH
+                    && (item.getType() == MediaItem.TYPE_CHANNEL || item.getType() == MediaItem.TYPE_PLAYLIST)) continue;
             Video video = Video.from(item);
-            if ((section == Section.SEARCH && (item.getType() != MediaItem.TYPE_VIDEO || !filters.includes(video)))
+            if ((section == Section.SEARCH && !filters.includes(video))
                     || !seenVideos.add(section == Section.PLAYLIST ? video.videoId + ":" + item.getPlaylistIndex()
                             : video.videoId)) continue;
             int index = videos.size();
@@ -1995,7 +1997,7 @@ public final class OnDemandActivity extends Activity {
         row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         row.setOnClickListener(view -> click.run());
         LinearLayout labels = column(this);
-        TextView title = text(this, name, 20, WHITE);
+        TextView title = text(this, name, isCollectionList() ? 20 : 18, WHITE);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         labels.addView(title);
