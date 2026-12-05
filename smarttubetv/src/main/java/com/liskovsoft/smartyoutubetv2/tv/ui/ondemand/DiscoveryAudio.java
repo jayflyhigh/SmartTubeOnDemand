@@ -8,18 +8,7 @@ import java.util.List;
 import java.util.Locale;
 
 final class DiscoveryAudio {
-    // Public English-language clips used when broad discovery has no verified clip ready.
-    private static final String[] FALLBACK_IDS = {"jNQXAC9IVRw", "CMNry4PE93Y"};
-
     private DiscoveryAudio() {}
-
-    static String nextFallback(String previous) {
-        return FALLBACK_IDS[0].equals(previous) ? FALLBACK_IDS[1] : FALLBACK_IDS[0];
-    }
-
-    static boolean isFallback(String videoId) {
-        return FALLBACK_IDS[0].equals(videoId) || FALLBACK_IDS[1].equals(videoId);
-    }
 
     private static String languageOf(MediaFormat format) {
         String label = format.getLanguage();

@@ -60,7 +60,6 @@ final class DemandPlayer extends FrameLayout {
     private boolean autoplay = true;
     private boolean endless;
     private boolean ambient;
-    private boolean discoveryPlayed;
     private boolean verifiedAudio;
     private long audioCheckStarted;
     private int unavailableDiscoveryClips;
@@ -344,7 +343,6 @@ final class DemandPlayer extends FrameLayout {
     void open(List<Video> videos, int start, boolean continuous) {
         queue = videos;
         endless = continuous;
-        discoveryPlayed = false;
         unavailableDiscoveryClips = 0;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
@@ -355,12 +353,6 @@ final class DemandPlayer extends FrameLayout {
         ambient = true;
         setFullscreen(false);
         open(videos, 0, true);
-    }
-
-    boolean consumeDiscoveryPlayback() {
-        boolean played = discoveryPlayed;
-        discoveryPlayed = false;
-        return played;
     }
 
     void trimHistory(List<Video> list) {
@@ -478,7 +470,6 @@ final class DemandPlayer extends FrameLayout {
                             if (ambient) {
                                 long measured = format.getMediaDurationMs();
                                 long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
-                                if (duration <= 0 && DiscoveryAudio.isFallback(video.videoId)) duration = 30_000;
                                 if (format.isLive() || duration <= 0 || duration >= 60_000) {
                                     loading = false;
                                     finishVideo();
@@ -487,8 +478,7 @@ final class DemandPlayer extends FrameLayout {
                             }
                             if (endless) {
                                 MediaFormat english = DiscoveryAudio.englishTrack(format.getAdaptiveFormats());
-                                allowUntaggedAudio = DiscoveryAudio.isFallback(video.videoId)
-                                        || DiscoveryAudio.hasOnlyEnglishAudio(format.getAdaptiveFormats())
+                                allowUntaggedAudio = DiscoveryAudio.hasOnlyEnglishAudio(format.getAdaptiveFormats())
                                         || DiscoveryAudio.hasEnglishSpeechCaptions(format);
                                 if (english != null) {
                                     String codec = english.getMimeType().startsWith("audio/webm") ? "opus" : "mp4a";
@@ -532,7 +522,6 @@ final class DemandPlayer extends FrameLayout {
             }
             if (english) {
                 unavailableDiscoveryClips = 0;
-                discoveryPlayed = true;
             }
             return;
         }
