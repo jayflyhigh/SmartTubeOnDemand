@@ -356,6 +356,10 @@ final class DemandPlayer extends FrameLayout {
         }
     }
 
+    String currentVideoId() {
+        return video == null ? null : video.videoId;
+    }
+
     boolean hasQueueItem(List<Video> list, int position) {
         return queue == list && index == position;
     }

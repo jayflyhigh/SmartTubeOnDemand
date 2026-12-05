@@ -595,7 +595,7 @@ public final class OnDemandActivity extends Activity {
             });
             row.setOnClickListener(view -> {
                 picker.dismiss();
-                if (tvSource != null && !Objects.equals(station, tvSource.term)) playRandom(station);
+                playRandom(station);
             });
             if (station != null) row.setOnLongClickListener(view -> {
                 picker.dismiss();
@@ -1457,8 +1457,30 @@ public final class OnDemandActivity extends Activity {
         choosingRandom = true;
         status.setText("Finding a random video…");
         TvSource source = new TvSource(term, tvLibrary.get(term));
-        Set<String> excluded = source.collection == null ? new HashSet<>(recentDiscoveryIds) : Collections.emptySet();
-        request = randomBatch(source, excluded).subscribe(candidates -> {
+        Set<String> playingOnly = new HashSet<>();
+        String playingId = player == null ? null : player.currentVideoId();
+        if (playingId != null) playingOnly.add(playingId);
+
+        Set<String> excluded = new HashSet<>(playingOnly);
+        if (source.collection == null) excluded.addAll(recentDiscoveryIds);
+        Observable<List<Video>> selection = randomBatch(source, excluded);
+        if (term != null && !excluded.equals(playingOnly)) {
+            selection = selection.switchIfEmpty(Observable.defer(() -> {
+                source.started = false;
+                source.pages.clear();
+                source.pageKeys.clear();
+                return randomBatch(source, playingOnly);
+            }));
+        }
+        request = selection.subscribe(candidates -> {
+            String previewId = player == null ? null : player.currentVideoId();
+            for (int i = candidates.size() - 1; i >= 0; i--) {
+                if (Objects.equals(previewId, candidates.get(i).videoId)) candidates.remove(i);
+            }
+            if (candidates.isEmpty()) {
+                randomUnavailable("Couldn’t find another video for this channel.");
+                return;
+            }
             choosingRandom = false;
             status.setText("");
             rememberDiscovery(candidates);
@@ -1470,7 +1492,9 @@ public final class OnDemandActivity extends Activity {
             Log.w(TAG, "Could not find a random video", error);
             randomUnavailable();
         }, () -> {
-            if (choosingRandom) randomUnavailable();
+            if (choosingRandom) randomUnavailable(playingId == null
+                    ? "Couldn’t find videos for this channel."
+                    : "Couldn’t find another video for this channel.");
         });
     }
 
@@ -1761,8 +1785,11 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void randomUnavailable() {
+        randomUnavailable("Couldn’t find videos for this channel.");
+    }
+
+    private void randomUnavailable(String message) {
         choosingRandom = false;
-        String message = "Couldn’t find videos for this channel.";
         if (fullscreen && browserDialog == null) {
             browserDialog = choices(this, message, new CharSequence[]{"Close"}, 0,
                     ignored -> {}, () -> browserDialog = null);
