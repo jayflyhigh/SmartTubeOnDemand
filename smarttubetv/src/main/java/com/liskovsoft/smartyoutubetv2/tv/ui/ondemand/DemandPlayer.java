@@ -106,8 +106,9 @@ final class DemandPlayer extends FrameLayout {
     private int loadGeneration;
     private final TextView previewStatus;
     private long retryAt;
+    private boolean keepControlsOpen;
     private final Runnable hideInactiveControls = () -> {
-        if (menu == null && !failed && fullscreen) hideControls();
+        if (!keepControlsOpen && menu == null && !failed && fullscreen) hideControls();
     };
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -149,24 +150,27 @@ final class DemandPlayer extends FrameLayout {
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         controls.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout videoInfo = column(activity);
+        header.addView(videoInfo, new LinearLayout.LayoutParams(0, -2, 1));
         title = text(activity, "", 23, WHITE);
         title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        videoInfo.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout metadata = new LinearLayout(activity);
+        videoInfo.addView(metadata, new LinearLayout.LayoutParams(-1, -2));
         status = text(activity, "", 15, YELLOW);
         status.setMaxLines(2);
         status.setMaxWidth(dp(activity, 165));
         status.setPadding(dp(activity, 12), 0, 0, 0);
-        durationTime = text(activity, "", 16, WHITE);
-        durationTime.setPadding(dp(activity, 12), 0, 0, 0);
-        header.addView(durationTime);
-        releaseDate = text(activity, "", 15, MUTED);
-        releaseDate.setPadding(dp(activity, 12), 0, 0, 0);
+        durationTime = text(activity, "", 14, MUTED);
+        metadata.addView(durationTime);
+        releaseDate = text(activity, "", 14, MUTED);
+        releaseDate.setPadding(dp(activity, 10), 0, 0, 0);
         releaseDate.setSingleLine(true);
         releaseDate.setEllipsize(TextUtils.TruncateAt.END);
         releaseDate.setMaxWidth(dp(activity, 180));
-        header.addView(releaseDate);
+        metadata.addView(releaseDate);
         header.addView(status);
 
         LinearLayout progress = new LinearLayout(activity);
@@ -208,7 +212,8 @@ final class DemandPlayer extends FrameLayout {
         play.setNextFocusRightId(timeline.getId());
 
         LinearLayout settings = new LinearLayout(activity);
-        controls.addView(settings);
+        settings.setGravity(Gravity.CENTER);
+        controls.addView(settings, new LinearLayout.LayoutParams(-1, -2));
         previous = iconButton(settings, "Previous", R.drawable.ondemand_previous, () -> step(-1));
         next = iconButton(settings, "Next", R.drawable.ondemand_next, () -> step(1));
         TextView speedButton = iconButton(settings, "Speed", R.drawable.ondemand_speed, this::speed);
@@ -268,7 +273,7 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(false);
         recovery.onFinish();
         if (autoplay) {
-            hideControls();
+            if (!keepControlsOpen) hideControls();
             int generation = loadGeneration;
             post(() -> {
                 if (!released && playbackEnded && loadGeneration == generation && autoplay) playNextAutomatically();
@@ -331,18 +336,22 @@ final class DemandPlayer extends FrameLayout {
     private TextView iconButton(LinearLayout row, String label, int icon, Runnable action) {
         TextView button = button(row, label, action);
         button.setId(View.generateViewId());
-        button.setTextSize(14);
-        button.setSingleLine(true);
-        button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, icon, 0, 0);
-        button.getCompoundDrawablesRelative()[1].mutate().setTintList(button.getTextColors());
-        button.setCompoundDrawablePadding(dp(activity, 2));
+        Drawable glyph = activity.getDrawable(icon).mutate();
+        glyph.setBounds(0, 0, dp(activity, 16), dp(activity, 16));
+        glyph.setTintList(button.getTextColors());
+        button.setCompoundDrawablesRelative(glyph, null, null, null);
+        button.setCompoundDrawablePadding(dp(activity, 4));
         button.setNextFocusUpId(timeline.getId());
         return button;
     }
 
     private TextView button(LinearLayout row, String label, Runnable action) {
         TextView button = action(activity, label, action);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        button.setTextSize(13);
+        button.setSingleLine(true);
+        button.setMinHeight(dp(activity, 32));
+        button.setPadding(dp(activity, 6), 0, dp(activity, 6), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(activity, 32));
         params.setMargins(dp(activity, 2), 0, dp(activity, 2), 0);
         row.addView(button, params);
         return button;
@@ -417,7 +426,7 @@ final class DemandPlayer extends FrameLayout {
         recoveryAttempts = 0;
         recoveryVideoFormat = null;
         qualityOverride = null;
-        if (!revealControls) {
+        if (!revealControls && !keepControlsOpen) {
             hideControls();
         }
         load(position, start, false);
@@ -669,10 +678,11 @@ final class DemandPlayer extends FrameLayout {
 
     private void resetControlsTimeout() {
         removeCallbacks(hideInactiveControls);
-        postDelayed(hideInactiveControls, CONTROLS_TIMEOUT_MS);
+        if (!keepControlsOpen) postDelayed(hideInactiveControls, CONTROLS_TIMEOUT_MS);
     }
 
     private void hideControls() {
+        keepControlsOpen = false;
         removeCallbacks(hideInactiveControls);
         if (fullscreen && controls.hasFocus()) {
             setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
@@ -714,9 +724,10 @@ final class DemandPlayer extends FrameLayout {
                 }
                 return true;
             }
-            if (key == KeyEvent.KEYCODE_DPAD_DOWN && !visible) {
-                if (down) showControls();
-                return true;
+            if (key == KeyEvent.KEYCODE_DPAD_DOWN && down) {
+                keepControlsOpen = true;
+                showControls();
+                if (!visible) return true;
             }
             if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
                     || key == KeyEvent.KEYCODE_NUMPAD_ENTER) && (!visible || focused == timeline || focused == play)) {
