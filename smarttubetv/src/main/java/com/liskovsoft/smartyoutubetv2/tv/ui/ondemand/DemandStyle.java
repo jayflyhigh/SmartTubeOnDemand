@@ -105,6 +105,11 @@ final class DemandStyle {
 
     static Dialog choices(Activity activity, String heading, CharSequence[] labels, int selected,
                           Choice choose, Runnable dismissed) {
+        return choices(activity, heading, labels, selected, choose, dismissed, 4);
+    }
+
+    static Dialog choices(Activity activity, String heading, CharSequence[] labels, int selected,
+                          Choice choose, Runnable dismissed, int rowSpacing) {
         Dialog dialog = dialog(activity);
         LinearLayout options = dialogPanel(activity, heading);
         View focus = null;
@@ -116,7 +121,7 @@ final class DemandStyle {
             });
             button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.bottomMargin = dp(activity, 4);
+            params.bottomMargin = dp(activity, rowSpacing);
             options.addView(button, params);
             if (focus == null || i == selected) focus = button;
         }

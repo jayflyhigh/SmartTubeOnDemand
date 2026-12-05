@@ -213,6 +213,7 @@ public final class OnDemandActivity extends Activity {
             filters.duration = state.getInt("duration");
             filters.date = state.getInt("date");
             filters.priority = state.getInt("priority");
+            filters.year = state.getInt("year");
             search(state.getString("query"), state.getString("origin"), state.getInt("row"));
         }
     }
@@ -432,14 +433,25 @@ public final class OnDemandActivity extends Activity {
     private void showSearchFilters() {
         Dialog dialog = dialog(this);
         LinearLayout panel = dialogPanel(this, "Search Filters");
-        String[] titles = {"Duration", "Upload Date", "Prioritize"};
-        String[][] values = {SearchFilters.DURATIONS, SearchFilters.DATES, SearchFilters.PRIORITIES};
-        int[] selected = {filters.duration, filters.date, filters.priority};
-        Choice[] updates = {value -> filters.duration = value, value -> filters.date = value,
-                value -> filters.priority = value};
+        int currentYear = SearchFilters.currentYear();
+        String[] years = new String[currentYear - SearchFilters.FIRST_YEAR + 2];
+        years[0] = "Any year";
+        for (int i = 1; i < years.length; i++) years[i] = String.valueOf(currentYear - i + 1);
+
+        String[] titles = {"Duration", "Upload Date", "Year", "Prioritize"};
+        String[][] values = {SearchFilters.DURATIONS, SearchFilters.DATES, years, SearchFilters.PRIORITIES};
+        int[] selected = {filters.duration, filters.date,
+                filters.year == 0 ? 0 : currentYear - filters.year + 1, filters.priority};
+        Choice[] updates = {value -> filters.duration = value, value -> {
+            filters.date = value;
+            if (value != 0) filters.year = 0;
+        }, value -> {
+            filters.year = value == 0 ? 0 : currentYear - value + 1;
+            if (value != 0) filters.date = 0;
+        }, value -> filters.priority = value};
         for (int i = 0; i < titles.length; i++) {
             final int category = i;
-            panel.addView(action(this, titles[i] + "  ·  " + values[i][selected[i]], () -> {
+            TextView option = action(this, titles[i] + "  ·  " + values[i][selected[i]], () -> {
                 dialog.dismiss();
                 browserDialog = choices(this, titles[category], values[category], selected[category], value -> {
                     if (value != selected[category]) {
@@ -449,8 +461,12 @@ public final class OnDemandActivity extends Activity {
                 }, () -> {
                     browserDialog = null;
                     filterButton.requestFocus();
-                });
-            }));
+                }, 9);
+            });
+            option.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-1, -2);
+            slot.topMargin = dp(this, 9);
+            panel.addView(option, slot);
         }
         showDialog(dialog, panel);
         panel.getChildAt(1).requestFocus();
@@ -851,7 +867,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void newSearch(String term, String source) {
-        filters.duration = filters.date = filters.priority = 0;
+        filters.duration = filters.date = filters.priority = filters.year = 0;
         search(term, source, 0);
     }
 
@@ -1221,7 +1237,7 @@ public final class OnDemandActivity extends Activity {
     private Observable<MediaGroup> firstGroups(ContentService service) {
         switch (section) {
             case SEARCH:
-                return service.getSearchObserve(query, filters.searchOptions()).flatMapIterable(groups -> groups);
+                return service.getSearchObserve(filters.searchQuery(query), filters.searchOptions()).flatMapIterable(groups -> groups);
             case CHANNELS:
             case PLAYLISTS:
                 boolean channels = section == Section.CHANNELS;
@@ -1900,7 +1916,7 @@ public final class OnDemandActivity extends Activity {
             }
             if (TextUtils.isEmpty(item.getVideoId())) continue;
             Video video = Video.from(item);
-            if ((section == Section.SEARCH && !filters.includes(video))
+            if ((section == Section.SEARCH && (item.getType() != MediaItem.TYPE_VIDEO || !filters.includes(video)))
                     || !seenVideos.add(section == Section.PLAYLIST ? video.videoId + ":" + item.getPlaylistIndex()
                             : video.videoId)) continue;
             int index = videos.size();
@@ -2130,6 +2146,9 @@ public final class OnDemandActivity extends Activity {
         if (player != null && player.handleKey(event)) return true;
         if (!fullscreen && event.getAction() == KeyEvent.ACTION_DOWN) {
             boolean fromRows = rows.hasFocus() || retryAction.hasFocus();
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT && section == Section.SEARCH && rows.hasFocus()) {
+                return searchTerm.requestFocus();
+            }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT && fromRows) {
                 if (preview.isEnabled()) return preview.requestFocus();
                 return firstSideAction().requestFocus();
@@ -2212,6 +2231,7 @@ public final class OnDemandActivity extends Activity {
         state.putInt("duration", filters.duration);
         state.putInt("date", filters.date);
         state.putInt("priority", filters.priority);
+        state.putInt("year", filters.year);
         super.onSaveInstanceState(state);
     }
 
