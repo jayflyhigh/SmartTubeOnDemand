@@ -43,9 +43,14 @@ import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.text.DateFormat;
+import java.text.NumberFormat;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
+import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
 
 import io.reactivex.Observable;
@@ -56,6 +61,7 @@ import io.reactivex.schedulers.Schedulers;
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
 final class DemandPlayer extends FrameLayout {
+    private static final Pattern ISO_DATE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}(?=$|[Tt Zz+\\-])");
     private static final String TAG = "DemandPlayer";
     private static final int MAX_RECOVERY_ATTEMPTS = 4;
     private static final long CONTROLS_TIMEOUT_MS = 2_000;
@@ -89,7 +95,9 @@ final class DemandPlayer extends FrameLayout {
     private final TextView status;
     private final TextView elapsedTime;
     private final TextView durationTime;
-    private final TextView releaseDate;
+    private final TextView releaseDetails;
+    private String displayedReleaseDate;
+    private String displayedViews;
     private final TextView play;
     private final TextView previous;
     private final TextView next;
@@ -103,7 +111,7 @@ final class DemandPlayer extends FrameLayout {
     private int index;
     private Video video;
     private Disposable request;
-    private Disposable dateRequest;
+    private Disposable metadataRequest;
     private Dialog menu;
     private boolean fullscreen;
     private boolean loading;
@@ -188,13 +196,12 @@ final class DemandPlayer extends FrameLayout {
         durationTime = text(activity, "", 13, MUTED);
         durationTime.setIncludeFontPadding(false);
         metadata.addView(durationTime);
-        releaseDate = text(activity, "", 13, MUTED);
-        releaseDate.setIncludeFontPadding(false);
-        releaseDate.setPadding(dp(activity, 6), 0, 0, 0);
-        releaseDate.setSingleLine(true);
-        releaseDate.setEllipsize(TextUtils.TruncateAt.END);
-        releaseDate.setMaxWidth(dp(activity, 180));
-        metadata.addView(releaseDate);
+        releaseDetails = text(activity, "", 13, MUTED);
+        releaseDetails.setIncludeFontPadding(false);
+        releaseDetails.setPadding(dp(activity, 6), 0, 0, 0);
+        releaseDetails.setMaxLines(2);
+        releaseDetails.setEllipsize(TextUtils.TruncateAt.END);
+        metadata.addView(releaseDetails, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(status);
         elapsedTime = text(activity, "", 13, MUTED);
         elapsedTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -484,7 +491,7 @@ final class DemandPlayer extends FrameLayout {
 
     private void load(int position, long start, boolean recovering) {
         if (request != null) request.dispose();
-        if (dateRequest != null) dateRequest.dispose();
+        if (metadataRequest != null) metadataRequest.dispose();
         int generation = ++loadGeneration;
         index = position;
         video = queue.get(index).copy();
@@ -519,7 +526,9 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(shouldPlay);
         if (!recovering) {
             title.setText(video.getTitle());
-            showReleaseDate(listingReleaseDate(video.mediaItem));
+            displayedReleaseDate = null;
+            displayedViews = null;
+            updateReleaseDetails(listingReleaseDate(video.mediaItem), null);
         }
         refresh();
 
@@ -532,6 +541,7 @@ final class DemandPlayer extends FrameLayout {
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe(format -> {
                         String uploaded;
+                        String views;
                         try {
                             if (ambient && format.isLive()) {
                                 loading = false;
@@ -539,7 +549,9 @@ final class DemandPlayer extends FrameLayout {
                                 return;
                             }
                             uploaded = format.getUploadDate();
-                            if (hasReleaseDate(uploaded)) showReleaseDate(uploaded);
+                            views = format.getViewCount();
+                            if ("-1".equals(views)) views = null;
+                            updateReleaseDetails(uploaded, views);
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();
@@ -553,8 +565,9 @@ final class DemandPlayer extends FrameLayout {
                             loadFailed(error);
                             return;
                         }
-                        if (!ambient && !hasReleaseDate(uploaded)) {
-                            fetchReleaseDate(mediaItems, video.videoId, generation);
+                        if (!ambient && (!hasMetadata(uploaded) || !hasMetadata(views))) {
+                            fetchReleaseDetails(mediaItems, video.videoId, generation,
+                                    !hasMetadata(uploaded), !hasMetadata(views));
                         }
                     }, this::loadFailed);
         } catch (RuntimeException | LinkageError error) {
@@ -569,25 +582,54 @@ final class DemandPlayer extends FrameLayout {
         return item.getProductionDate();
     }
 
-    private boolean hasReleaseDate(String date) {
-        return date != null && !date.trim().isEmpty();
+    private static boolean hasMetadata(String value) {
+        return value != null && !value.trim().isEmpty();
     }
 
-    private void showReleaseDate(String date) {
-        releaseDate.setText(hasReleaseDate(date) ? "·  " + date.trim() : "·  Release date unavailable");
+    private static String formatReleaseDate(String date) {
+        String value = date.trim();
+        if (!ISO_DATE.matcher(value).find()) return value;
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        parser.setLenient(false);
+        parser.setTimeZone(utc);
+        Date parsed = parser.parse(value.substring(0, 10), new ParsePosition(0));
+        if (parsed == null) return value;
+        DateFormat display = DateFormat.getDateInstance(DateFormat.MEDIUM);
+        display.setTimeZone(utc);
+        return display.format(parsed);
     }
 
-    private void fetchReleaseDate(MediaItemService service, String videoId, int generation) {
-        dateRequest = Observable.defer(() -> service.getMetadataObserve(videoId))
+    private static String formatViews(String count) {
+        String value = count.trim();
+        try {
+            long views = Long.parseLong(value);
+            if (views < 0) return null;
+            return NumberFormat.getIntegerInstance().format(views) + (views == 1 ? " view" : " views");
+        } catch (NumberFormatException ignored) {
+            return value.matches("[0-9][0-9,.\\s]*") ? value + " views" : value;
+        }
+    }
+
+    private void updateReleaseDetails(String date, String views) {
+        if (hasMetadata(date)) displayedReleaseDate = formatReleaseDate(date);
+        if (hasMetadata(views)) displayedViews = formatViews(views);
+        String dateText = displayedReleaseDate == null ? "Release date unavailable" : displayedReleaseDate;
+        releaseDetails.setText("·  " + dateText + (displayedViews == null ? "" : "  ·  " + displayedViews));
+    }
+
+    private void fetchReleaseDetails(MediaItemService service, String videoId, int generation,
+                                     boolean needsDate, boolean needsViews) {
+        metadataRequest = Observable.defer(() -> service.getMetadataObserve(videoId))
                 .subscribeOn(Schedulers.io())
                 .timeout(10, TimeUnit.SECONDS)
                 .take(1)
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(metadata -> {
                     if (released || generation != loadGeneration) return;
-                    String date = metadata.getPublishedDate();
-                    if (hasReleaseDate(date)) showReleaseDate(date);
-                }, error -> Log.d(TAG, "Could not load video release date", error));
+                    updateReleaseDetails(needsDate ? metadata.getPublishedDate() : null,
+                            needsViews ? metadata.getViewCount() : null);
+                }, error -> Log.d(TAG, "Could not load video release details", error));
     }
 
     private void loadFailed(Throwable error) {
@@ -1011,7 +1053,7 @@ final class DemandPlayer extends FrameLayout {
         comments.hide();
         removeCallbacks(ticker);
         if (request != null) request.dispose();
-        if (dateRequest != null) dateRequest.dispose();
+        if (metadataRequest != null) metadataRequest.dispose();
         if (menu != null) {
             menu.setOnDismissListener(null);
             menu.dismiss();
