@@ -304,8 +304,8 @@ public final class OnDemandActivity extends Activity {
         columns.setPadding(0, dp(this, 14), 0, 0);
         browser.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout left = column(this);
-        left.setPadding(0, 0, dp(this, 14), 0);
-        columns.addView(left, new LinearLayout.LayoutParams(0, -1, 41));
+        columns.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
+        columns.addView(new View(this), new LinearLayout.LayoutParams(dp(this, 14), 0));
         heading = text(this, "", 24, WHITE);
         heading.setSingleLine(true);
         heading.setEllipsize(TextUtils.TruncateAt.END);
@@ -325,24 +325,17 @@ public final class OnDemandActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         left.addView(status);
 
-        LinearLayout sideActions = column(this);
-        preview = new FrameLayout(this);
-        LinearLayout right = new LinearLayout(this) {
+        LinearLayout right = column(this);
+        columns.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        preview = new FrameLayout(this) {
             @Override protected void onMeasure(int width, int height) {
-                int columnWidth = MeasureSpec.getSize(width);
-                int availableHeight = MeasureSpec.getSize(height);
-                sideActions.measure(MeasureSpec.makeMeasureSpec(columnWidth, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.AT_MOST));
-                int videoWidth = Math.min(columnWidth,
-                        Math.max(0, availableHeight - sideActions.getMeasuredHeight()) * 16 / 9);
-                ViewGroup.LayoutParams previewSize = preview.getLayoutParams();
-                previewSize.width = videoWidth;
-                previewSize.height = videoWidth * 9 / 16;
-                super.onMeasure(width, height);
+                int previewHeight = MeasureSpec.getSize(width) * 9 / 16;
+                if (MeasureSpec.getMode(height) == MeasureSpec.AT_MOST) {
+                    previewHeight = Math.min(previewHeight, MeasureSpec.getSize(height));
+                }
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(previewHeight, MeasureSpec.EXACTLY));
             }
         };
-        right.setOrientation(LinearLayout.VERTICAL);
-        columns.addView(right, new LinearLayout.LayoutParams(0, -1, 59));
         int inset = dp(this, 3);
         preview.setPadding(inset, inset, inset, inset);
         preview.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
@@ -360,7 +353,12 @@ public final class OnDemandActivity extends Activity {
         scroll.addOnLayoutChangeListener((view, leftEdge, topEdge, rightEdge, bottomEdge,
                 oldLeft, oldTop, oldRight, oldBottom) -> sizeHomeOptions());
         right.addView(preview, new LinearLayout.LayoutParams(-1, -2));
-        right.addView(sideActions, new LinearLayout.LayoutParams(-1, -2));
+        ScrollView sideScroll = new ScrollView(this);
+        sideScroll.setFocusable(false);
+        sideScroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        right.addView(sideScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout sideActions = column(this);
+        sideScroll.addView(sideActions);
 
         addToTv = addSideAction(sideActions, this::addCurrentCollectionToTv);
         sort = addSideAction(sideActions, this::chooseSort);
