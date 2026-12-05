@@ -64,7 +64,14 @@ public final class OnDemandActivity extends Activity {
             "retro technology", "sport highlights", "history documentary", "local travel vlog",
             "animated short", "home gardening", "gameplay", "stand up comedy",
             "car restoration", "architecture", "ocean exploration", "fashion design",
-            "home cooking", "science experiment", "dance performance", "maker project"
+            "home cooking", "science experiment", "dance performance", "maker project",
+            "photography", "weather", "local history", "museum collections", "board games",
+            "language lessons", "outdoor skills", "movie reviews", "camping", "book reviews",
+            "birdwatching", "spaceflight", "fashion history", "home repair", "computer science",
+            "fitness", "animation making of", "urban planning", "design interview", "theater",
+            "running tips", "geography", "magic tricks", "radio history", "astronomy",
+            "nature hike", "science news", "music theory", "travel history", "engineering",
+            "sports analysis", "pet care", "digital art", "ocean science", "bicycle repair"
     };
     private final Random random = new Random();
     private final Set<String> recentDiscoveryIds = new LinkedHashSet<>();
@@ -995,6 +1002,7 @@ public final class OnDemandActivity extends Activity {
     private Observable<List<Video>> randomCandidates(ContentService service, String topic, boolean shortOnly,
                                                     Set<String> excluded) {
         int options = SearchOptions.TYPE_VIDEO | (shortOnly ? SearchOptions.DURATION_UNDER_4 : 0);
+        if (random.nextBoolean()) options |= SearchOptions.SORT_BY_UPLOAD_DATE;
         return service.getSearchObserve(shortOnly ? topic + " shorts" : topic, options)
                 .take(1).flatMap(groups -> {
                     List<Video> candidates = new ArrayList<>();
@@ -1023,7 +1031,7 @@ public final class OnDemandActivity extends Activity {
             if (TextUtils.isEmpty(id) || !ids.add(id)) continue;
             Video video = Video.from(item);
             // Shorts cards can omit duration. Validate it when opening the stream.
-            if (!shortOnly || SearchFilters.durationOf(video) < 60_000) candidates.add(video);
+            if (!shortOnly || SearchFilters.durationOf(video) <= 60_000) candidates.add(video);
         }
     }
 

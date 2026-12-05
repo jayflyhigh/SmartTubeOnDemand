@@ -470,7 +470,7 @@ final class DemandPlayer extends FrameLayout {
                             if (ambient) {
                                 long measured = format.getMediaDurationMs();
                                 long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
-                                if (format.isLive() || duration <= 0 || duration >= 60_000) {
+                                if (format.isLive() || duration <= 0 || duration > 60_000) {
                                     loading = false;
                                     finishVideo();
                                     return;
@@ -566,7 +566,7 @@ final class DemandPlayer extends FrameLayout {
             readySince = 0;
             return;
         }
-        if (ambient && (engine.getDurationMs() >= 60_000 || engine.getPositionMs() >= 59_500)) {
+        if (ambient && (engine.getDurationMs() > 60_000 || engine.getPositionMs() >= 60_000)) {
             finishVideo();
             return;
         }
