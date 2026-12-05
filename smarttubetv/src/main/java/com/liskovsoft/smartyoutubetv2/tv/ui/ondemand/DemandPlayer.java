@@ -2,14 +2,18 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.ondemand;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -20,7 +24,9 @@ import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.PlayerView;
+import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.PlaybackStreams;
@@ -34,18 +40,26 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomO
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
+import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
+import io.reactivex.Observable;
 import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.Disposable;
+import io.reactivex.schedulers.Schedulers;
 
 import static com.liskovsoft.smartyoutubetv2.tv.ui.ondemand.DemandStyle.*;
 
 final class DemandPlayer extends FrameLayout {
     private static final String TAG = "DemandPlayer";
     private static final int MAX_RECOVERY_ATTEMPTS = 4;
+    private static final long CONTROLS_TIMEOUT_MS = 2_000;
+    private static final int TIMELINE_GREEN = 0xff219653;
     interface NextPage {
         boolean request(List<Video> queue);
     }
@@ -54,16 +68,28 @@ final class DemandPlayer extends FrameLayout {
     private final TextView autoplayButton;
     private boolean autoplay = true;
     private boolean endless;
+    private Runnable channelPicker;
+    private boolean selectHeld;
+    private final Runnable openChannelPicker = () -> {
+        selectHeld = true;
+        if (channelPicker != null) channelPicker.run();
+    };
+    private boolean freshRandomOnAdvance;
     private boolean ambient;
     private boolean manualAdvance;
     private boolean awaitingNext;
     private final Activity activity;
     private final PlayerView picture;
     private final LinearLayout controls;
+    private final LinearLayout shortcuts;
+    private final TextView speedButton;
+    private final TextView commentsButton;
+    private final DemandComments comments;
     private final TextView title;
     private final TextView status;
     private final TextView elapsedTime;
     private final TextView durationTime;
+    private final TextView releaseDate;
     private final TextView play;
     private final TextView previous;
     private final TextView next;
@@ -77,9 +103,11 @@ final class DemandPlayer extends FrameLayout {
     private int index;
     private Video video;
     private Disposable request;
+    private Disposable dateRequest;
     private Dialog menu;
     private boolean fullscreen;
     private boolean loading;
+    private boolean changingVideo;
     private boolean failed;
     private boolean released;
     private boolean resumePlaying;
@@ -97,9 +125,11 @@ final class DemandPlayer extends FrameLayout {
     private long lastPosition;
     private int loadGeneration;
     private final TextView previewStatus;
-    private boolean overlaySuppressed;
     private long retryAt;
-    private long interactionAt;
+    private boolean keepControlsOpen;
+    private final Runnable hideInactiveControls = () -> {
+        if (!keepControlsOpen && menu == null && !failed && fullscreen) hideControls();
+    };
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (!released) {
@@ -130,48 +160,72 @@ final class DemandPlayer extends FrameLayout {
         addView(previewStatus, new LayoutParams(-1, -2, Gravity.BOTTOM));
 
         controls = column(activity);
-        controls.setBackground(surface(activity, 0xfa102951, BORDER));
-        int pad = dp(activity, 16);
-        controls.setPadding(pad, dp(activity, 12), pad, dp(activity, 12));
-        LayoutParams overlay = new LayoutParams(-1, -2, Gravity.BOTTOM);
-        overlay.setMargins(dp(activity, 36), 0, dp(activity, 36), dp(activity, 24));
+        controls.setBackground(surface(activity, DARK, BORDER));
+        int pad = dp(activity, 10);
+        controls.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
+        LayoutParams overlay = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        int sideInset = dp(activity, 32);
+        overlay.setMargins(sideInset, 0, sideInset, dp(activity, 18));
         addView(controls, overlay);
 
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         controls.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        title = text(activity, "", 23, WHITE);
+        LinearLayout videoInfo = column(activity);
+        header.addView(videoInfo, new LinearLayout.LayoutParams(0, -2, 1));
+        title = text(activity, "", 16, WHITE);
+        title.setIncludeFontPadding(false);
         title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        videoInfo.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout metadata = new LinearLayout(activity);
+        videoInfo.addView(metadata, new LinearLayout.LayoutParams(-1, -2));
         status = text(activity, "", 15, YELLOW);
         status.setMaxLines(2);
-        status.setMaxWidth(dp(activity, 240));
+        status.setMaxWidth(dp(activity, 165));
         status.setPadding(dp(activity, 12), 0, 0, 0);
+        durationTime = text(activity, "", 13, MUTED);
+        durationTime.setIncludeFontPadding(false);
+        metadata.addView(durationTime);
+        releaseDate = text(activity, "", 13, MUTED);
+        releaseDate.setIncludeFontPadding(false);
+        releaseDate.setPadding(dp(activity, 6), 0, 0, 0);
+        releaseDate.setSingleLine(true);
+        releaseDate.setEllipsize(TextUtils.TruncateAt.END);
+        releaseDate.setMaxWidth(dp(activity, 180));
+        metadata.addView(releaseDate);
         header.addView(status);
+        elapsedTime = text(activity, "", 13, MUTED);
+        elapsedTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        elapsedTime.setPadding(dp(activity, 8), 0, 0, 0);
+        header.addView(elapsedTime);
 
         LinearLayout progress = new LinearLayout(activity);
         progress.setGravity(Gravity.CENTER_VERTICAL);
-        progress.setPadding(0, dp(activity, 2), 0, dp(activity, 5));
+        progress.setPadding(0, dp(activity, 2), 0, dp(activity, 2));
         controls.addView(progress, new LinearLayout.LayoutParams(-1, -2));
-        elapsedTime = text(activity, "", 15, WHITE);
-        elapsedTime.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        progress.addView(elapsedTime, new LinearLayout.LayoutParams(dp(activity, 64), -2));
-        timeline = new SeekBar(activity);
+        play = action(activity, "", this::toggle);
+        play.setMinHeight(dp(activity, 28));
+        play.setPadding(dp(activity, 8), 0, 0, 0);
+        play.setId(View.generateViewId());
+        progress.addView(play, new LinearLayout.LayoutParams(dp(activity, 38), dp(activity, 28)));
+        timeline = (SeekBar) activity.getLayoutInflater().inflate(R.layout.ondemand_timeline, progress, false);
         timeline.setMax(1000);
         timeline.setFocusable(true);
         timeline.setId(View.generateViewId());
         timeline.setContentDescription("Timeline, use left and right to seek");
-        timeline.setProgressTintList(ColorStateList.valueOf(YELLOW));
-        timeline.setThumbTintList(ColorStateList.valueOf(YELLOW));
+        GradientDrawable track = timelineLayer(TIMELINE_GREEN);
+        ClipDrawable position = new ClipDrawable(timelineLayer(YELLOW), Gravity.LEFT, ClipDrawable.HORIZONTAL);
+        LayerDrawable timelineLayers = new LayerDrawable(new Drawable[]{track, position});
+        timelineLayers.setId(0, android.R.id.background);
+        timelineLayers.setId(1, android.R.id.progress);
+        timeline.setProgressDrawable(timelineLayers);
+        timeline.setThumb(null);
+        timeline.setSplitTrack(false);
+        timeline.setPadding(dp(activity, 6), 0, dp(activity, 2), 0);
         timeline.setOnFocusChangeListener((view, focused) ->
-                view.setBackground(surface(activity, PANEL, focused ? YELLOW : Color.TRANSPARENT)));
-        timeline.setOnKeyListener((view, key, event) -> {
-            if (key != KeyEvent.KEYCODE_DPAD_LEFT && key != KeyEvent.KEYCODE_DPAD_RIGHT) return false;
-            if (event.getAction() == KeyEvent.ACTION_DOWN) seek(key == KeyEvent.KEYCODE_DPAD_LEFT ? -10_000 : 10_000);
-            return true;
-        });
+                view.setBackground(focused ? surface(activity, PANEL, Color.TRANSPARENT) : null));
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { showControls(); }
             @Override public void onStopTrackingTouch(SeekBar bar) {}
@@ -179,36 +233,31 @@ final class DemandPlayer extends FrameLayout {
                 if (user) scrub(position);
             }
         });
-        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 38), 1));
-        durationTime = text(activity, "", 15, MUTED);
-        durationTime.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        progress.addView(durationTime, new LinearLayout.LayoutParams(dp(activity, 64), -2));
+        progress.addView(timeline, new LinearLayout.LayoutParams(0, dp(activity, 28), 1));
+        play.setNextFocusRightId(timeline.getId());
 
-        LinearLayout transport = new LinearLayout(activity);
-        controls.addView(transport);
-        previous = button(transport, "Previous", () -> step(-1));
-        button(transport, "Rewind 10s", () -> seek(-10_000));
-        play = button(transport, "Pause", this::toggle);
-        play.setId(View.generateViewId());
-        timeline.setNextFocusDownId(play.getId());
-        play.setNextFocusUpId(timeline.getId());
-        button(transport, "Forward 10s", () -> seek(10_000));
-        next = button(transport, "Next", () -> step(1));
-
-        View separator = new View(activity);
-        separator.setBackgroundColor(BORDER);
-        LinearLayout.LayoutParams divider = new LinearLayout.LayoutParams(-1, dp(activity, 1));
-        divider.topMargin = dp(activity, 9);
-        divider.bottomMargin = dp(activity, 8);
-        controls.addView(separator, divider);
-        LinearLayout settings = new LinearLayout(activity);
-        controls.addView(settings);
-        button(settings, "Captions", () -> tracks(true));
-        button(settings, "Speed", this::speed);
-        button(settings, "Quality", () -> tracks(false));
-        autoplayButton = button(settings, autoplay ? "Autoplay On" : "Autoplay Off", this::toggleAutoplay);
-        retry = button(settings, "Retry", this::retryManually);
+        shortcuts = new LinearLayout(activity);
+        shortcuts.setGravity(Gravity.CENTER);
+        shortcuts.setBackground(surface(activity, DARK, BORDER));
+        shortcuts.setPadding(pad, dp(activity, 5), pad, dp(activity, 5));
+        LayoutParams shortcutPlacement = new LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        shortcutPlacement.setMargins(sideInset, dp(activity, 18), sideInset, 0);
+        addView(shortcuts, shortcutPlacement);
+        shortcuts.setVisibility(GONE);
+        previous = iconButton(shortcuts, "Previous", R.drawable.ondemand_previous, () -> step(-1));
+        next = iconButton(shortcuts, "Next", R.drawable.ondemand_next, () -> step(1));
+        commentsButton = iconButton(shortcuts, "Comments", R.drawable.ondemand_comments, this::openComments);
+        speedButton = iconButton(shortcuts, "Speed", R.drawable.ondemand_speed, this::speed);
+        iconButton(shortcuts, "Quality", R.drawable.ondemand_quality, this::quality);
+        iconButton(shortcuts, "Captions", R.drawable.ondemand_captions, this::captions);
+        autoplayButton = iconButton(shortcuts, "Autoplay On", R.drawable.ondemand_autoplay, this::toggleAutoplay);
+        retry = button(header, "Retry", this::retryManually);
         retry.setVisibility(GONE);
+
+        comments = new DemandComments(activity, this::closeComments);
+        int drawerWidth = Math.min(dp(activity, 420), getResources().getDisplayMetrics().widthPixels * 3 / 5);
+        addView(comments, new LayoutParams(drawerWidth, LayoutParams.MATCH_PARENT, Gravity.END));
 
         recovery = new ErrorFixerController() {
             @Override public Activity getContext() { return activity; }
@@ -258,8 +307,7 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(false);
         recovery.onFinish();
         if (autoplay) {
-            overlaySuppressed = true;
-            hideControls();
+            if (!keepControlsOpen) hideControls();
             int generation = loadGeneration;
             post(() -> {
                 if (!released && playbackEnded && loadGeneration == generation && autoplay) playNextAutomatically();
@@ -282,6 +330,7 @@ final class DemandPlayer extends FrameLayout {
 
     private void playNextAutomatically() {
         if (queue == null || suspended || awaitingNext) return;
+        discardRandomFuture();
         if (index + 1 < queue.size()) {
             startVideo(index + 1, 0, false);
         } else {
@@ -311,17 +360,43 @@ final class DemandPlayer extends FrameLayout {
         return queue == list && index == position;
     }
 
+    private GradientDrawable timelineLayer(int color) {
+        GradientDrawable layer = new GradientDrawable();
+        layer.setColor(color);
+        layer.setCornerRadius(dp(activity, 5));
+        layer.setSize(dp(activity, 1), dp(activity, 10));
+        return layer;
+    }
+
+    private TextView iconButton(LinearLayout row, String label, int icon, Runnable action) {
+        TextView button = button(row, label, action);
+        button.setId(View.generateViewId());
+        Drawable glyph = activity.getDrawable(icon).mutate();
+        glyph.setBounds(0, 0, dp(activity, 14), dp(activity, 14));
+        glyph.setTintList(button.getTextColors());
+        button.setCompoundDrawablesRelative(glyph, null, null, null);
+        button.setCompoundDrawablePadding(dp(activity, 4));
+        return button;
+    }
+
     private TextView button(LinearLayout row, String label, Runnable action) {
         TextView button = action(activity, label, action);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        button.setTextSize(12);
+        button.setSingleLine(true);
+        button.setMinHeight(dp(activity, 28));
+        button.setPadding(dp(activity, 5), 0, dp(activity, 5), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(activity, 28));
         params.setMargins(dp(activity, 2), 0, dp(activity, 2), 0);
         row.addView(button, params);
         return button;
     }
 
-    void open(List<Video> videos, int start, boolean continuous) {
+    void open(List<Video> videos, int start, boolean continuous, boolean freshRandomOnAdvance) {
         queue = videos;
         endless = continuous;
+        this.freshRandomOnAdvance = freshRandomOnAdvance;
+        changingVideo = false;
+        index = start;
         autoplay = true;
         autoplayButton.setText("Autoplay On");
         load(start, 0);
@@ -330,7 +405,7 @@ final class DemandPlayer extends FrameLayout {
     void openAmbient(List<Video> videos) {
         ambient = true;
         setFullscreen(false);
-        open(videos, 0, true);
+        open(videos, 0, true, false);
     }
 
     void trimHistory(List<Video> list) {
@@ -340,15 +415,21 @@ final class DemandPlayer extends FrameLayout {
         index -= removeCount;
     }
 
+    void setChannelPicker(Runnable picker) {
+        channelPicker = picker;
+    }
+
     void setFullscreen(boolean expanded) {
+        removeCallbacks(openChannelPicker);
         fullscreen = expanded;
         setFocusable(expanded);
         setDescendantFocusability(expanded ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
+        hideControls();
+        hideShortcuts();
+        comments.hide();
         if (expanded) {
-            overlaySuppressed = false;
-            showControls();
-        } else {
-            hideControls();
+            requestFocus();
+            if (failed) showControls();
         }
         updateCaptionPosition();
         refresh();
@@ -378,11 +459,14 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void startVideo(int position, long start, boolean revealControls) {
+        if (position != index) {
+            changingVideo = true;
+            if (comments.isShown()) closeComments();
+        }
         recoveryAttempts = 0;
         recoveryVideoFormat = null;
         qualityOverride = null;
-        if (!revealControls) {
-            overlaySuppressed = true;
+        if (!revealControls && !keepControlsOpen) {
             hideControls();
         }
         load(position, start, false);
@@ -396,7 +480,8 @@ final class DemandPlayer extends FrameLayout {
 
     private void load(int position, long start, boolean recovering) {
         if (request != null) request.dispose();
-        loadGeneration++;
+        if (dateRequest != null) dateRequest.dispose();
+        int generation = ++loadGeneration;
         index = position;
         video = queue.get(index).copy();
         retryAt = start;
@@ -428,26 +513,29 @@ final class DemandPlayer extends FrameLayout {
         engine.selectFormat(data.getFormat(FormatItem.TYPE_SUBTITLE));
         engine.setVideo(video);
         player.setPlayWhenReady(shouldPlay);
-        if (!recovering) title.setText(video.getTitle());
+        if (!recovering) {
+            title.setText(video.getTitle());
+            showReleaseDate(listingReleaseDate(video.mediaItem));
+        }
         refresh();
 
         try {
             ServiceManager service = YouTubeServiceManager.instance();
             service.allowRestrictedVideos(!GeneralData.instance(activity).isChildModeEnabled());
-            request = service.getMediaItemService().getFormatInfoObserve(video.videoId)
+            MediaItemService mediaItems = service.getMediaItemService();
+            request = mediaItems.getFormatInfoObserve(video.videoId)
                     .timeout(25, TimeUnit.SECONDS)
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe(format -> {
+                        String uploaded;
                         try {
-                            if (ambient) {
-                                long measured = format.getMediaDurationMs();
-                                long duration = measured > 0 ? measured : SearchFilters.durationOf(video);
-                                if (format.isLive() || duration <= 0 || duration >= 60_000) {
-                                    loading = false;
-                                    finishVideo();
-                                    return;
-                                }
+                            if (ambient && format.isLive()) {
+                                loading = false;
+                                finishVideo();
+                                return;
                             }
+                            uploaded = format.getUploadDate();
+                            if (hasReleaseDate(uploaded)) showReleaseDate(uploaded);
                             video.sync(format);
                             if (!PlaybackStreams.open(activity, engine, format)) {
                                 String reason = format.getPlayabilityReason();
@@ -459,11 +547,43 @@ final class DemandPlayer extends FrameLayout {
                             refresh();
                         } catch (RuntimeException | LinkageError error) {
                             loadFailed(error);
+                            return;
+                        }
+                        if (!ambient && !hasReleaseDate(uploaded)) {
+                            fetchReleaseDate(mediaItems, video.videoId, generation);
                         }
                     }, this::loadFailed);
         } catch (RuntimeException | LinkageError error) {
             loadFailed(error);
         }
+    }
+
+    private String listingReleaseDate(MediaItem item) {
+        if (item == null) return null;
+        long published = item.getPublishedDate();
+        if (published > 0) return DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(published));
+        return item.getProductionDate();
+    }
+
+    private boolean hasReleaseDate(String date) {
+        return date != null && !date.trim().isEmpty();
+    }
+
+    private void showReleaseDate(String date) {
+        releaseDate.setText(hasReleaseDate(date) ? "·  " + date.trim() : "·  Release date unavailable");
+    }
+
+    private void fetchReleaseDate(MediaItemService service, String videoId, int generation) {
+        dateRequest = Observable.defer(() -> service.getMetadataObserve(videoId))
+                .subscribeOn(Schedulers.io())
+                .timeout(10, TimeUnit.SECONDS)
+                .take(1)
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(metadata -> {
+                    if (released || generation != loadGeneration) return;
+                    String date = metadata.getPublishedDate();
+                    if (hasReleaseDate(date)) showReleaseDate(date);
+                }, error -> Log.d(TAG, "Could not load video release date", error));
     }
 
     private void loadFailed(Throwable error) {
@@ -494,10 +614,6 @@ final class DemandPlayer extends FrameLayout {
     private void checkPlayback() {
         if (video == null || loading || failed || suspended || playbackEnded || !player.getPlayWhenReady()) {
             readySince = 0;
-            return;
-        }
-        if (ambient && (engine.getDurationMs() >= 60_000 || engine.getPositionMs() >= 59_500)) {
-            finishVideo();
             return;
         }
         long now = SystemClock.uptimeMillis();
@@ -537,14 +653,24 @@ final class DemandPlayer extends FrameLayout {
         player.setPlayWhenReady(false);
         recovery.onFinish();
         status.setText(message);
-        if (fullscreen) showControls();
+        if (fullscreen) {
+            hideShortcuts();
+            showControls();
+        }
         refresh();
         if (fullscreen) retry.requestFocus();
     }
 
+    private void discardRandomFuture() {
+        if (freshRandomOnAdvance && index + 1 < queue.size()) {
+            queue.subList(index + 1, queue.size()).clear();
+        }
+    }
+
     private void step(int offset) {
-        int target = index + offset;
         if (queue == null) return;
+        if (offset > 0 && !awaitingNext) discardRandomFuture();
+        int target = index + offset;
         if (target >= 0 && target < queue.size()) {
             load(target, 0);
         } else if (endless && offset > 0 && !awaitingNext) {
@@ -590,37 +716,43 @@ final class DemandPlayer extends FrameLayout {
     private void refresh() {
         if (released || queue == null) return;
         int state = player.getPlaybackState();
+        if (!loading && state == Player.STATE_READY) changingVideo = false;
         boolean reconnecting = retryAfter != 0 || (loading && recoveryAttempts > 0);
         if (!fullscreen) {
             if (ambient) return;
-            previewStatus.setVisibility(failed || reconnecting || awaitingNext ? VISIBLE : GONE);
-            if (failed || reconnecting || awaitingNext) previewStatus.setText(
-                    failed ? status.getText() : awaitingNext ? "Loading next video…" : "Reconnecting…");
+            boolean showRecovery = reconnecting && !changingVideo && !awaitingNext;
+            previewStatus.setVisibility(failed || showRecovery ? VISIBLE : GONE);
+            if (failed || showRecovery) previewStatus.setText(failed ? status.getText() : "Reconnecting…");
             return;
         }
-        previewStatus.setVisibility(GONE);
         boolean playing = player.getPlayWhenReady() && state != Player.STATE_ENDED;
         long duration = engine.getDurationMs();
         long elapsed = engine.getPositionMs();
         elapsedTime.setText(time(elapsed));
-        durationTime.setText(duration > 0 ? time(duration) : "—");
+        long displayDuration = duration > 0 ? duration : SearchFilters.durationOf(video);
+        durationTime.setText(displayDuration > 0 ? time(displayDuration) : "—");
         timeline.setProgress(duration > 0 ? (int) Math.max(0, Math.min(1000, (double) elapsed * 1000 / duration)) : 0);
-        play.setText(playing ? "Pause" : "Play");
+        play.setContentDescription(playing ? "Pause" : "Play");
+        int playIcon = playing ? R.drawable.ondemand_play : R.drawable.ondemand_pause;
+        if (play.getTag() == null || (int) play.getTag() != playIcon) {
+            play.setTag(playIcon);
+            play.setCompoundDrawablesRelativeWithIntrinsicBounds(playIcon, 0, 0, 0);
+            play.getCompoundDrawablesRelative()[0].mutate().setTintList(play.getTextColors());
+        }
         previous.setVisibility(endless || index > 0 ? VISIBLE : INVISIBLE);
         next.setVisibility(endless || index + 1 < queue.size() ? VISIBLE : INVISIBLE);
         retry.setVisibility(failed ? VISIBLE : GONE);
-        status.setVisibility(failed || loading || reconnecting || awaitingNext || state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-        if (!failed) status.setText(awaitingNext ? "Loading next video…" : reconnecting ? "Reconnecting…"
-                : loading ? "Loading video…" : "Buffering…");
-        if (!playing && !overlaySuppressed && controls.getVisibility() != VISIBLE) showControls();
-        if (playing && state == Player.STATE_READY && menu == null
-                && SystemClock.uptimeMillis() - interactionAt >= 4500) hideControls();
+        boolean waiting = !failed && !changingVideo && !awaitingNext
+                && (loading || reconnecting || state == Player.STATE_BUFFERING);
+        status.setVisibility(failed || waiting ? VISIBLE : GONE);
+        if (waiting) status.setText(reconnecting ? "Reconnecting…" : loading ? "Loading video…" : "Buffering…");
+        previewStatus.setVisibility(waiting && controls.getVisibility() != VISIBLE ? VISIBLE : GONE);
+        if (waiting) previewStatus.setText(status.getText());
     }
 
     private void showControls() {
-        if (!fullscreen) return;
-        interactionAt = SystemClock.uptimeMillis();
-        overlaySuppressed = false;
+        if (!fullscreen || shortcuts.getVisibility() == VISIBLE || comments.isShown()) return;
+        resetControlsTimeout();
         if (controls.getVisibility() != VISIBLE || !controls.hasFocus()) {
             controls.setVisibility(VISIBLE);
             timeline.requestFocus();
@@ -628,43 +760,132 @@ final class DemandPlayer extends FrameLayout {
         updateCaptionPosition();
     }
 
+    private void resetControlsTimeout() {
+        removeCallbacks(hideInactiveControls);
+        if (!keepControlsOpen) postDelayed(hideInactiveControls, CONTROLS_TIMEOUT_MS);
+    }
+
     private void hideControls() {
-        if (fullscreen && controls.hasFocus()) {
-            setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
-            requestFocus();
-            setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
-        }
+        keepControlsOpen = false;
+        removeCallbacks(hideInactiveControls);
+        if (fullscreen && controls.hasFocus()) focusPlayer();
         controls.setVisibility(GONE);
         updateCaptionPosition();
+    }
+
+    private void showShortcuts() {
+        if (shortcuts.getVisibility() == VISIBLE) return;
+        hideControls();
+        shortcuts.setVisibility(VISIBLE);
+        if (!next.isShown() || !next.requestFocus()) speedButton.requestFocus();
+    }
+
+    private void hideShortcuts() {
+        if (fullscreen && shortcuts.hasFocus()) focusPlayer();
+        shortcuts.setVisibility(GONE);
+    }
+
+    private void focusPlayer() {
+        setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+        requestFocus();
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
     }
 
     private void updateCaptionPosition() {
         if (picture.getSubtitleView() != null) {
             picture.getSubtitleView().setBottomPaddingFraction(
-                    fullscreen && controls.getVisibility() == VISIBLE ? 0.31f : 0.08f);
+                    fullscreen && controls.getVisibility() == VISIBLE ? 0.18f : 0.08f);
         }
     }
 
+    private void openComments() {
+        if (video == null || TextUtils.isEmpty(video.videoId)) return;
+        hideShortcuts();
+        comments.open(video.videoId);
+    }
+
+    private void closeComments() {
+        comments.hide();
+        showShortcuts();
+        commentsButton.requestFocus();
+    }
+
     boolean dismissOverlay() {
+        removeCallbacks(openChannelPicker);
+        selectHeld = true;
+        if (comments.isShown()) {
+            closeComments();
+            return true;
+        }
         if (menu != null) {
             menu.dismiss();
             return true;
         }
+        if (shortcuts.getVisibility() == VISIBLE) {
+            hideShortcuts();
+            return true;
+        }
         if (controls.getVisibility() != VISIBLE) return false;
-        overlaySuppressed = true;
         hideControls();
         return true;
     }
 
     boolean handleKey(KeyEvent event) {
         int key = event.getKeyCode();
-        boolean wake = fullscreen && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
-                || key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT
-                || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN);
-        if (wake && event.getAction() == KeyEvent.ACTION_DOWN) {
-            boolean hidden = controls.getVisibility() != VISIBLE;
-            showControls();
-            return hidden;
+        if (comments.isShown()) {
+            if (key != KeyEvent.KEYCODE_DPAD_LEFT) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) closeComments();
+            return true;
+        }
+        if (fullscreen) {
+            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            boolean timelineVisible = controls.getVisibility() == VISIBLE;
+            boolean shortcutsVisible = shortcuts.getVisibility() == VISIBLE;
+            View focused = findFocus();
+            if (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down && event.getRepeatCount() == 0) {
+                    removeCallbacks(openChannelPicker);
+                    selectHeld = true;
+                    if (shortcutsVisible) hideShortcuts();
+                    else if (timelineVisible) hideControls();
+                    else if (key == KeyEvent.KEYCODE_DPAD_UP) showShortcuts();
+                    else {
+                        keepControlsOpen = true;
+                        showControls();
+                    }
+                }
+                return true;
+            }
+            if (!shortcutsVisible && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && (!timelineVisible || focused == timeline)) {
+                if (down) {
+                    showControls();
+                    seek(key == KeyEvent.KEYCODE_DPAD_LEFT ? -10_000 : 10_000);
+                }
+                return true;
+            }
+            boolean select = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                    || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+            boolean controlsClick = focused != null && (shortcutsVisible || focused == retry);
+            if (select && endless && channelPicker != null) {
+                if (down && event.getRepeatCount() == 0) {
+                    selectHeld = false;
+                    removeCallbacks(openChannelPicker);
+                    postDelayed(openChannelPicker, ViewConfiguration.getLongPressTimeout());
+                } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                    removeCallbacks(openChannelPicker);
+                    if (!selectHeld && !event.isCanceled()) {
+                        if (controlsClick) focused.performClick();
+                        else toggle();
+                    }
+                }
+                return true;
+            }
+            if (select && !controlsClick && (!timelineVisible || focused == timeline || focused == play)) {
+                if (down && event.getRepeatCount() == 0) toggle();
+                return true;
+            }
+            if (timelineVisible && down) resetControlsTimeout();
         }
         switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -675,7 +896,8 @@ final class DemandPlayer extends FrameLayout {
             case KeyEvent.KEYCODE_MEDIA_NEXT:
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (fullscreen) showControls();
+                    if (fullscreen && (key == KeyEvent.KEYCODE_MEDIA_REWIND
+                            || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) showControls();
                     if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) toggle();
                     else if (key == KeyEvent.KEYCODE_MEDIA_PLAY && !loading && !failed) {
                         if (playbackEnded || player.getPlaybackState() == Player.STATE_ENDED) toggle();
@@ -703,33 +925,54 @@ final class DemandPlayer extends FrameLayout {
         openMenu("Playback Speed", names, selected, index -> engine.setSpeed(speeds[index]));
     }
 
-    private void tracks(boolean captions) {
-        List<FormatItem> formats = captions ? engine.getSubtitleFormats() : engine.getVideoFormats();
-        String heading = captions ? "Captions" : "Video Quality";
+    private void captions() {
+        List<FormatItem> formats = engine.getSubtitleFormats();
+        FormatItem off = FormatItem.SUBTITLE_NONE;
+        FormatItem[] options = {off, null, null};
+        int selected = 0;
+        if (formats != null) {
+            for (FormatItem format : formats) {
+                String language = format.getLanguage();
+                if (TextUtils.isEmpty(language)) continue;
+                String base = language.toLowerCase(Locale.ROOT).split("[-_]", 2)[0];
+                int index = "en".equals(base) ? 1 : "es".equals(base) ? 2 : 0;
+                if (index == 0) continue;
+                if (options[index] == null || format.isSelected()) options[index] = format;
+                if (format.isSelected()) selected = index;
+            }
+        }
+        openMenu("Captions", new CharSequence[]{"Off", "English", "Spanish"}, selected, index -> {
+            FormatItem caption = options[index];
+            if (caption == null) {
+                post(() -> openMenu(index == 1 ? "English captions are unavailable" : "Spanish captions are unavailable",
+                        new CharSequence[]{"Close"}, 0, ignored -> {}));
+                return;
+            }
+            PlayerData.instance(activity).setFormat(caption);
+            engine.selectFormat(caption);
+        });
+    }
+
+    private void quality() {
+        List<FormatItem> formats = engine.getVideoFormats();
         if (formats == null || formats.isEmpty()) {
-            openMenu(heading, new CharSequence[]{captions ? "No captions available" : "Quality unavailable"},
-                    -1, index -> {});
+            openMenu("Video Quality", new CharSequence[]{"Quality unavailable"}, -1, index -> {});
             return;
         }
         CharSequence[] names = new CharSequence[formats.size()];
         int selected = -1;
-        boolean auto = !captions && qualityOverride == null && recoveryVideoFormat == null;
+        boolean auto = qualityOverride == null && recoveryVideoFormat == null;
         for (int i = 0; i < formats.size(); i++) {
             FormatItem format = formats.get(i);
-            names[i] = !captions && format.isDefault() ? "Auto · up to 1080p60" : format.getTitle();
+            names[i] = format.isDefault() ? "Auto · up to 1080p60" : format.getTitle();
             if (auto ? format.isDefault() : format.isSelected()) selected = i;
         }
-        openMenu(heading, names, selected, index -> {
+        openMenu("Video Quality", names, selected, index -> {
             FormatItem format = formats.get(index);
-            if (captions) {
-                PlayerData.instance(activity).setFormat(format);
-                engine.selectFormat(format);
-            } else {
-                recoveryVideoFormat = null;
-                qualityOverride = format.isDefault() ? null : format;
-                if (qualityOverride == null) autoQuality();
-                else engine.selectFormat(qualityOverride);
-            }
+            recoveryVideoFormat = null;
+            qualityOverride = format.isDefault() ? null : format;
+            if (qualityOverride == null) autoQuality();
+            else engine.selectFormat(qualityOverride);
         });
     }
 
@@ -743,6 +986,8 @@ final class DemandPlayer extends FrameLayout {
     }
 
     void suspend() {
+        removeCallbacks(openChannelPicker);
+        selectHeld = true;
         suspended = true;
         resumePlaying = player.getPlayWhenReady();
         player.setPlayWhenReady(false);
@@ -752,13 +997,17 @@ final class DemandPlayer extends FrameLayout {
         suspended = false;
         if (resumePlaying && !failed) player.setPlayWhenReady(true);
         if (awaitingNext && queue != null) onQueueUpdated(queue, false);
-        else if (autoplay && playbackEnded && overlaySuppressed) playNextAutomatically();
+        else if (autoplay && playbackEnded && !failed) playNextAutomatically();
     }
 
     void release() {
+        removeCallbacks(openChannelPicker);
+        removeCallbacks(hideInactiveControls);
         released = true;
+        comments.hide();
         removeCallbacks(ticker);
         if (request != null) request.dispose();
+        if (dateRequest != null) dateRequest.dispose();
         if (menu != null) {
             menu.setOnDismissListener(null);
             menu.dismiss();
