@@ -81,6 +81,8 @@ public final class OnDemandActivity extends Activity {
     private final Map<String, LibraryItem> localLibrary = new LinkedHashMap<>();
     private final Map<String, LibraryItem> tvLibrary = new LinkedHashMap<>();
     private final Set<String> hiddenLibrary = new HashSet<>();
+    private final Map<String, LibraryItem> accountChannels = new LinkedHashMap<>();
+    private boolean accountChannelsLoaded;
     private String collectionSearch;
     private View collectionSearchRow;
     private TextView addToTv;
@@ -88,10 +90,16 @@ public final class OnDemandActivity extends Activity {
     private static final class LibraryItem {
         final boolean channel;
         final MediaItem item;
+        final String tvName;
 
         LibraryItem(boolean channel, MediaItem item) {
+            this(channel, item, null);
+        }
+
+        LibraryItem(boolean channel, MediaItem item, String tvName) {
             this.channel = channel;
             this.item = item;
+            this.tvName = tvName;
         }
 
         String key() {
@@ -224,7 +232,7 @@ public final class OnDemandActivity extends Activity {
                 video.cardImageUrl = entry.optString("image", null);
                 video.reloadPageKey = entry.optString("reload", null);
                 video.playlistParams = entry.optString("params", null);
-                LibraryItem item = new LibraryItem(channel, video.toMediaItem());
+                LibraryItem item = new LibraryItem(channel, video.toMediaItem(), entry.optString("tvName", null));
                 if (item.key() != null) library.put(item.key(), item);
             }
         } catch (JSONException error) {
@@ -240,7 +248,7 @@ public final class OnDemandActivity extends Activity {
                 entries.put(new JSONObject().put("channel", entry.channel).put("title", item.getTitle())
                         .put("channelId", item.getChannelId()).put("playlistId", item.getPlaylistId())
                         .put("image", item.getCardImageUrl()).put("reload", item.getReloadPageKey())
-                        .put("params", item.getParams()));
+                        .put("params", item.getParams()).put("tvName", entry.tvName));
             }
             preferences.edit().putString(preference, entries.toString())
                     .putStringSet("hidden_library", new HashSet<>(hiddenLibrary)).apply();
@@ -359,6 +367,7 @@ public final class OnDemandActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(this, 5);
         panel.addView(button, params);
+        button.setVisibility(View.GONE);
         return button;
     }
 
@@ -412,6 +421,7 @@ public final class OnDemandActivity extends Activity {
         query = null;
         randomSelection = null;
         collections.clear();
+        addToTv.setVisibility(View.GONE);
         sort.setVisibility(View.GONE);
         heading.setText("Home");
         status.setText("");
@@ -470,7 +480,7 @@ public final class OnDemandActivity extends Activity {
     private String tvChannelName(String term) {
         if (term == null) return "24/7 TV Channel";
         LibraryItem collection = tvLibrary.get(term);
-        if (collection != null) return collection.item.getTitle();
+        if (collection != null) return collection.tvName == null ? collection.item.getTitle() : collection.tvName;
         Matcher match = CHANNEL_WORD_START.matcher(term);
         StringBuffer title = new StringBuffer();
         while (match.find()) {
@@ -485,15 +495,33 @@ public final class OnDemandActivity extends Activity {
         int tuned = stations.indexOf(tvSource.term);
         Dialog picker = dialog(this);
         LinearLayout panel = dialogPanel(this, "YouTube TV");
-        TextView guide = text(this, "CH      CHANNEL", 13, YELLOW);
+        panel.setBackground(surface(this, DARK, YELLOW));
+        LinearLayout banner = new LinearLayout(this);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setBackground(surface(this, ROW, BORDER));
+        int guidePadding = dp(this, 10);
+        banner.setPadding(guidePadding, dp(this, 6), guidePadding, dp(this, 6));
+        TextView tunedChannel = text(this, tuned < 0 ? "ON AIR" : String.format(Locale.ROOT, "CH %02d", tuned), 17, YELLOW);
+        tunedChannel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        banner.addView(tunedChannel, new LinearLayout.LayoutParams(dp(this, 96), -2));
+        TextView now = text(this, tvChannelName(tvSource.term), 18, WHITE);
+        now.setSingleLine(true);
+        now.setEllipsize(TextUtils.TruncateAt.END);
+        banner.addView(now, new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(banner, new LinearLayout.LayoutParams(-1, -2));
+        TextView guide = text(this, "CH        CHANNEL", 13, YELLOW);
         guide.setTypeface(Typeface.MONOSPACE);
-        guide.setPadding(dp(this, 10), 0, 0, dp(this, 7));
+        guide.setPadding(guidePadding, dp(this, 6), 0, dp(this, 4));
         panel.addView(guide);
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
         LinearLayout listings = column(this);
         scroll.addView(listings);
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView remoteHint = text(this, "OK Tune     Hold OK Edit     Back Close", 13, MUTED);
+        remoteHint.setTypeface(Typeface.MONOSPACE);
+        remoteHint.setPadding(guidePadding, dp(this, 6), 0, 0);
+        panel.addView(remoteHint);
         View focus = null;
         for (int i = 0; i < stations.size(); i++) {
             String station = stations.get(i);
@@ -501,24 +529,28 @@ public final class OnDemandActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(this, 10), 0, dp(this, 10), 0);
             focusSurface(row, true);
-            TextView number = text(this, Integer.toString(i), 18, YELLOW);
+            TextView number = text(this, String.format(Locale.ROOT, "%02d", i), 18, YELLOW);
             number.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             row.addView(number, new LinearLayout.LayoutParams(dp(this, 48), -2));
             TextView name = text(this, tvChannelName(station), 19, WHITE);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView onAir = text(this, i == tuned ? "ON AIR" : "", 12, YELLOW);
+            onAir.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            row.addView(onAir);
             row.setOnFocusChangeListener((view, focused) -> {
                 number.setTextColor(focused ? DARK : YELLOW);
                 name.setTextColor(focused ? DARK : WHITE);
+                onAir.setTextColor(focused ? DARK : YELLOW);
             });
             row.setOnClickListener(view -> {
                 picker.dismiss();
                 if (tvSource != null && !Objects.equals(station, tvSource.term)) playRandom(station);
             });
-            if (station != null && !tvLibrary.containsKey(station)) row.setOnLongClickListener(view -> {
+            if (station != null) row.setOnLongClickListener(view -> {
                 picker.dismiss();
-                renameTvChannel(station);
+                editTvChannel(station);
                 return true;
             });
             LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-1, dp(this, 40));
@@ -528,7 +560,8 @@ public final class OnDemandActivity extends Activity {
         }
         showDialog(picker, panel);
         int maxHeight = screen.getHeight() - dp(this, 48);
-        picker.getWindow().setLayout(dp(this, 440), Math.min(maxHeight, dp(this, 84 + stations.size() * 43)));
+        picker.getWindow().setLayout(Math.min(screen.getWidth() - dp(this, 48), dp(this, 510)),
+                Math.min(maxHeight, dp(this, 147 + stations.size() * 43)));
         if (focus != null) focus.requestFocus();
     }
 
@@ -544,8 +577,8 @@ public final class OnDemandActivity extends Activity {
                 remove.setVisibility(term == null ? View.GONE : View.VISIBLE);
             }
         });
-        if (term != null && !tvLibrary.containsKey(term)) row.setOnLongClickListener(view -> {
-            renameTvChannel(term);
+        if (term != null) row.setOnLongClickListener(view -> {
+            editTvChannel(term);
             return true;
         });
         appendRow(row);
@@ -589,7 +622,20 @@ public final class OnDemandActivity extends Activity {
         showTextInput(dialog, panel, input);
     }
 
+    private void editTvChannel(String station) {
+        if (station == null) return;
+        int[] action = {-1};
+        browserDialog = choices(this, tvChannelName(station), new CharSequence[]{"Rename", "Delete", "Cancel"},
+                0, choice -> action[0] = choice, () -> {
+                    browserDialog = null;
+                    if (action[0] == 0) renameTvChannel(station);
+                    if (action[0] == 1) confirmRemoval(station);
+                });
+    }
+
     private void renameTvChannel(String original) {
+        if (original == null) return;
+        LibraryItem collection = tvLibrary.get(original);
         Dialog dialog = dialog(this);
         LinearLayout panel = dialogPanel(this, "Rename Channel");
         EditText input = new EditText(this);
@@ -607,8 +653,15 @@ public final class OnDemandActivity extends Activity {
                 input.setError("Enter a channel name");
                 return;
             }
-            if (!original.replaceAll("\\s+", " ").equalsIgnoreCase(term) && isSaved(term)) {
+            if (collection == null && !original.replaceAll("\\s+", " ").equalsIgnoreCase(term) && isSaved(term)) {
                 input.setError("A channel with that name already exists");
+                return;
+            }
+            if (collection != null) {
+                tvLibrary.put(original, new LibraryItem(collection.channel, collection.item, term));
+                saveLibrary("tv_library", tvLibrary);
+                dialog.dismiss();
+                if (!fullscreen) showRandomMenu(original);
                 return;
             }
             int index = saved.indexOf(original);
@@ -656,6 +709,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void confirmRemoval(String term) {
+        if (term == null) return;
         Dialog dialog = dialog(this);
         boolean collection = tvLibrary.containsKey(term);
         LinearLayout panel = dialogPanel(this, "Remove “" + tvChannelName(term) + "”?");
@@ -670,7 +724,11 @@ public final class OnDemandActivity extends Activity {
                 persistSaved();
             }
             dialog.dismiss();
-            showRandomMenu(null);
+            if (fullscreen) {
+                if (tvSource != null && Objects.equals(tvSource.term, term)) playRandom(null);
+            } else {
+                showRandomMenu(null);
+            }
         }));
         showDialog(dialog, panel);
         cancel.requestFocus();
@@ -678,7 +736,9 @@ public final class OnDemandActivity extends Activity {
 
     private void showDialog(Dialog dialog, LinearLayout panel) {
         browserDialog = dialog;
-        dialog.setOnDismissListener(ignored -> browserDialog = null);
+        dialog.setOnDismissListener(ignored -> {
+            if (browserDialog == dialog) browserDialog = null;
+        });
         dialog.setContentView(panel);
         dialog.show();
         dialog.getWindow().setLayout(dp(this, 440), -2);
@@ -848,6 +908,8 @@ public final class OnDemandActivity extends Activity {
     }
 
     private void accountChanged() {
+        accountChannels.clear();
+        accountChannelsLoaded = false;
         updateProfile();
         showHome();
         profile.requestFocus();
@@ -954,8 +1016,52 @@ public final class OnDemandActivity extends Activity {
         showTextInput(search, panel, input);
     }
 
+    private void addLibrarySearchResult(LibraryItem entry) {
+        if (!entry.channel || !accountService().isSigned() || accountChannelsLoaded || isAlreadyInLibrary(entry)) {
+            editLibrary(entry, true);
+            return;
+        }
+        if (browserDialog != null) return;
+        Dialog check = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Checking your channels…");
+        panel.addView(action(this, "Cancel", check::dismiss));
+        showDialog(check, panel);
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        Disposable lookup = onScreen(service.getSubscribedChannelsByNameObserve()).take(1)
+                .subscribe(this::rememberAccountChannels, error -> {
+                    if (!check.isShowing()) return;
+                    check.dismiss();
+                    screen.post(() -> browserDialog = choices(this, "Couldn’t check your channels",
+                            new CharSequence[]{"Close"}, 0, ignored -> {}, () -> browserDialog = null));
+                }, () -> {
+                    accountChannelsLoaded = true;
+                    if (!check.isShowing()) return;
+                    check.dismiss();
+                    screen.post(() -> editLibrary(entry, true));
+                });
+        check.setOnDismissListener(ignored -> {
+            browserDialog = null;
+            lookup.dispose();
+        });
+    }
+
+    private void rememberAccountChannels(MediaGroup group) {
+        List<MediaItem> items = group.getMediaItems();
+        if (items == null) return;
+        for (MediaItem item : items) {
+            if (item == null) continue;
+            LibraryItem entry = new LibraryItem(true, item);
+            if (entry.key() != null) accountChannels.put(entry.key(), entry);
+        }
+    }
+
     private void editLibrary(LibraryItem entry, boolean add) {
         String kind = entry.channel ? "channel" : "playlist";
+        if (add && isAlreadyInLibrary(entry)) {
+            browserDialog = choices(this, "You already have this " + kind + " added",
+                    new CharSequence[]{"OK"}, 0, ignored -> {}, () -> browserDialog = null);
+            return;
+        }
         String button = add ? "Add" : "Remove";
         Dialog confirm = dialog(this);
         LinearLayout panel = dialogPanel(this, button + " “" + entry.item.getTitle() + "”?");
@@ -976,6 +1082,26 @@ public final class OnDemandActivity extends Activity {
         }));
         showDialog(confirm, panel);
         cancel.requestFocus();
+    }
+
+    private boolean isAlreadyInLibrary(LibraryItem entry) {
+        String key = entry.key();
+        if (localLibrary.containsKey(key)) return true;
+        if (!entry.channel || hiddenLibrary.contains(key)) return false;
+        if (accountChannels.containsKey(key)) return true;
+        // Some subscription rows have a browse token in place of a channel ID.
+        String image = channelArtworkKey(entry.item);
+        for (LibraryItem existing : accountChannels.values()) {
+            if (!hiddenLibrary.contains(existing.key()) && TextUtils.isEmpty(existing.item.getChannelId())
+                    && !TextUtils.isEmpty(image) && image.equals(channelArtworkKey(existing.item))
+                    && entry.item.getTitle().equalsIgnoreCase(existing.item.getTitle())) return true;
+        }
+        return false;
+    }
+
+    private String channelArtworkKey(MediaItem item) {
+        String artwork = item.getCardImageUrl();
+        return artwork == null ? null : artwork.split("[=?]", 2)[0];
     }
 
     private void openChannel(String id, MediaItem item, String videoId, String name) {
@@ -1143,9 +1269,10 @@ public final class OnDemandActivity extends Activity {
             while (index > 0 && channelNames.compare(collections.get(index - 1).getTitle(), item.getTitle()) > 0) index--;
         }
         collections.add(index, item);
-        View row = mediaRow(item.getTitle(), channel ? null : item.getSecondTitle(), item.getCardImageUrl(),
+        CharSequence details = channel ? null : collectionSearch == null ? item.getSecondTitle() : playlistSearchDetails(item);
+        View row = mediaRow(item.getTitle(), details, item.getCardImageUrl(),
                 channel, () -> {
-                    if (collectionSearch != null) editLibrary(entry, true);
+                    if (collectionSearch != null) addLibrarySearchResult(entry);
                     else if (channel) openChannel(item.getChannelId(), item, null, item.getTitle());
                     else openPlaylist(item);
                 });
@@ -1155,6 +1282,21 @@ public final class OnDemandActivity extends Activity {
         });
         videoRows.add(index, row);
         insertRow(row, index + (collectionSearchRow == null ? 0 : 1));
+    }
+
+    private CharSequence playlistSearchDetails(MediaItem item) {
+        String count = item.getBadgeText();
+        CharSequence details = item.getSecondTitle();
+        String author = item.getAuthor();
+        if (TextUtils.isEmpty(count)) return TextUtils.isEmpty(details) ? author : details;
+        count = count.trim();
+        if (TextUtils.isEmpty(count)) return TextUtils.isEmpty(details) ? author : details;
+        if (count.matches("[\\p{Nd}.,\\s]+")) count += " videos";
+        if (TextUtils.isEmpty(author) && !TextUtils.isEmpty(details)) {
+            if (details.toString().contains(count)) return details;
+            author = details.toString();
+        }
+        return TextUtils.isEmpty(author) ? count : author + "  ·  " + count;
     }
 
     private boolean requestNextPage(List<Video> queue) {
@@ -1280,10 +1422,10 @@ public final class OnDemandActivity extends Activity {
             }
             return onScreen(initial).flatMap(groups -> {
                 source.started = true;
-                return savedRandomCandidates(source, service, groups, excluded, 4);
+                return shuffledTvPages(source, service, groups, excluded);
             });
         }
-        return nextSavedRandomPage(source, service, excluded, 4);
+        return shuffledTvPages(source, service, Collections.emptyList(), excluded);
     }
 
     private Observable<MediaGroup> tvChannelUploads(ContentService service, MediaItem item) {
@@ -1295,30 +1437,42 @@ public final class OnDemandActivity extends Activity {
                 .switchIfEmpty(service.getChannelObserve(channel).flatMapIterable(OnDemandActivity::uploadGroups));
     }
 
-    private Observable<List<Video>> nextSavedRandomPage(TvSource source, ContentService service, Set<String> excluded, int budget) {
-        if (budget == 0 || source.pages.isEmpty()) return Observable.empty();
-        MediaGroup previous = source.pages.peekFirst();
-        return onScreen(service.continueGroupObserve(previous)).take(1)
-                .map(Collections::singletonList).defaultIfEmpty(Collections.emptyList())
-                .flatMap(groups -> {
-                    source.pages.removeFirst();
-                    return savedRandomCandidates(source, service, groups, excluded, budget - 1);
+    private Observable<List<Video>> shuffledTvPages(TvSource source, ContentService service, List<MediaGroup> groups,
+                                                      Set<String> excluded) {
+        List<Video> candidates = new ArrayList<>();
+        Set<String> ids = new HashSet<>(excluded);
+        addTvCandidates(source, groups, ids, candidates);
+        int sampleDepth = 2 + random.nextInt(4);
+        return sampleTvPages(source, service, ids, candidates, sampleDepth)
+                .filter(batch -> !batch.isEmpty())
+                .map(batch -> {
+                    Collections.shuffle(batch, random);
+                    return batch;
                 });
     }
 
-    private Observable<List<Video>> savedRandomCandidates(TvSource source, ContentService service, List<MediaGroup> groups,
-                                                           Set<String> excluded, int budget) {
-        Set<String> ids = new HashSet<>(excluded);
-        List<Video> candidates = new ArrayList<>();
+    private Observable<List<Video>> sampleTvPages(TvSource source, ContentService service, Set<String> ids,
+                                                     List<Video> candidates, int pagesLeft) {
+        if (pagesLeft == 0 || source.pages.isEmpty()) return Observable.just(candidates);
+        MediaGroup group = source.pages.removeFirst();
+        return Observable.defer(() -> service.continueGroupObserve(group)).timeout(3, TimeUnit.SECONDS).take(1)
+                .observeOn(AndroidSchedulers.mainThread())
+                .map(Collections::singletonList)
+                .onErrorReturnItem(Collections.emptyList())
+                .defaultIfEmpty(Collections.emptyList())
+                .flatMap(next -> {
+                    addTvCandidates(source, next, ids, candidates);
+                    return sampleTvPages(source, service, ids, candidates, pagesLeft - 1);
+                });
+    }
+
+    private void addTvCandidates(TvSource source, List<MediaGroup> groups, Set<String> ids, List<Video> candidates) {
         for (MediaGroup group : groups) {
             if (group == null) continue;
             String next = group.getNextPageKey();
             if (!TextUtils.isEmpty(next) && source.pageKeys.add(next)) source.pages.addLast(group);
             collectCandidates(group, ids, candidates, false);
         }
-        if (candidates.isEmpty()) return nextSavedRandomPage(source, service, excluded, budget);
-        Collections.shuffle(candidates, random);
-        return Observable.just(candidates);
     }
 
     private Observable<List<Video>> allVideosPick(Set<String> excluded) {
@@ -1353,7 +1507,7 @@ public final class OnDemandActivity extends Activity {
         SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
         date.setTimeZone(utc);
         String start = date.format(month.getTime());
-        month.add(Calendar.MONTH, 1);
+        month.add(Calendar.MONTH, 12);
         return "after:" + start + " before:" + date.format(month.getTime());
     }
 
@@ -1565,15 +1719,25 @@ public final class OnDemandActivity extends Activity {
             if (firstPage) {
                 if (isCollectionList() && collectionSearch == null) {
                     boolean channels = section == Section.CHANNELS;
-                    for (LibraryItem entry : localLibrary.values()) {
-                        if (entry.channel == channels) appendCollection(entry.item);
-                    }
+                    request = onScreen(firstGroups(service)).toList().subscribe(groups -> {
+                        if (channels) {
+                            accountChannels.clear();
+                            accountChannelsLoaded = true;
+                        }
+                        for (MediaGroup group : groups) appendGroup(group);
+                        appendLocalLibrary(channels);
+                        firstPage = false;
+                        pageComplete();
+                    }, error -> {
+                        appendLocalLibrary(channels);
+                        searchFailed(error);
+                    });
+                } else {
+                    request = onScreen(firstGroups(service)).subscribe(this::appendGroup, this::searchFailed, () -> {
+                        firstPage = false;
+                        pageComplete();
+                    });
                 }
-                request = onScreen(firstGroups(service))
-                        .subscribe(this::appendGroup, this::searchFailed, () -> {
-                            firstPage = false;
-                            pageComplete();
-                        });
             } else {
                 MediaGroup previous = pages.getFirst();
                 request = onScreen(service.continueGroupObserve(previous)).subscribe(this::appendGroup,
@@ -1587,6 +1751,12 @@ public final class OnDemandActivity extends Activity {
         }
     }
 
+    private void appendLocalLibrary(boolean channels) {
+        for (LibraryItem entry : localLibrary.values()) {
+            if (entry.channel == channels) appendCollection(entry.item);
+        }
+    }
+
     private void appendGroup(MediaGroup group) {
         if (group == null) return;
         if (section == Section.CHANNEL && TextUtils.isEmpty(channelId)) channelId = channelIdFromGroup(group);
@@ -1594,6 +1764,7 @@ public final class OnDemandActivity extends Activity {
         if (!TextUtils.isEmpty(next) && knownPages.add(next)) pages.addLast(group);
         List<MediaItem> items = group.getMediaItems();
         if (items == null) return;
+        if (section == Section.CHANNELS && collectionSearch == null) rememberAccountChannels(group);
         for (MediaItem item : items) {
             if (item == null) continue;
             if (isCollectionList()) {
