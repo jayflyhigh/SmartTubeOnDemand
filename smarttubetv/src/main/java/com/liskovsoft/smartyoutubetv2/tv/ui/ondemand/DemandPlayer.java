@@ -83,6 +83,8 @@ final class DemandPlayer extends FrameLayout {
     private final LinearLayout controls;
     private final LinearLayout shortcuts;
     private final TextView speedButton;
+    private final TextView commentsButton;
+    private final DemandComments comments;
     private final TextView title;
     private final TextView status;
     private final TextView elapsedTime;
@@ -245,12 +247,17 @@ final class DemandPlayer extends FrameLayout {
         shortcuts.setVisibility(GONE);
         previous = iconButton(shortcuts, "Previous", R.drawable.ondemand_previous, () -> step(-1));
         next = iconButton(shortcuts, "Next", R.drawable.ondemand_next, () -> step(1));
+        commentsButton = iconButton(shortcuts, "Comments", R.drawable.ondemand_comments, this::openComments);
         speedButton = iconButton(shortcuts, "Speed", R.drawable.ondemand_speed, this::speed);
         iconButton(shortcuts, "Quality", R.drawable.ondemand_quality, this::quality);
         iconButton(shortcuts, "Captions", R.drawable.ondemand_captions, this::captions);
         autoplayButton = iconButton(shortcuts, "Autoplay On", R.drawable.ondemand_autoplay, this::toggleAutoplay);
         retry = button(header, "Retry", this::retryManually);
         retry.setVisibility(GONE);
+
+        comments = new DemandComments(activity, this::closeComments);
+        int drawerWidth = Math.min(dp(activity, 420), getResources().getDisplayMetrics().widthPixels * 3 / 5);
+        addView(comments, new LayoutParams(drawerWidth, LayoutParams.MATCH_PARENT, Gravity.END));
 
         recovery = new ErrorFixerController() {
             @Override public Activity getContext() { return activity; }
@@ -419,6 +426,7 @@ final class DemandPlayer extends FrameLayout {
         setDescendantFocusability(expanded ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
         hideControls();
         hideShortcuts();
+        comments.hide();
         if (expanded) {
             requestFocus();
             if (failed) showControls();
@@ -451,7 +459,10 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void startVideo(int position, long start, boolean revealControls) {
-        if (position != index) changingVideo = true;
+        if (position != index) {
+            changingVideo = true;
+            if (comments.isShown()) closeComments();
+        }
         recoveryAttempts = 0;
         recoveryVideoFormat = null;
         qualityOverride = null;
@@ -740,7 +751,7 @@ final class DemandPlayer extends FrameLayout {
     }
 
     private void showControls() {
-        if (!fullscreen || shortcuts.getVisibility() == VISIBLE) return;
+        if (!fullscreen || shortcuts.getVisibility() == VISIBLE || comments.isShown()) return;
         resetControlsTimeout();
         if (controls.getVisibility() != VISIBLE || !controls.hasFocus()) {
             controls.setVisibility(VISIBLE);
@@ -787,9 +798,25 @@ final class DemandPlayer extends FrameLayout {
         }
     }
 
+    private void openComments() {
+        if (video == null || TextUtils.isEmpty(video.videoId)) return;
+        hideShortcuts();
+        comments.open(video.videoId);
+    }
+
+    private void closeComments() {
+        comments.hide();
+        showShortcuts();
+        commentsButton.requestFocus();
+    }
+
     boolean dismissOverlay() {
         removeCallbacks(openChannelPicker);
         selectHeld = true;
+        if (comments.isShown()) {
+            closeComments();
+            return true;
+        }
         if (menu != null) {
             menu.dismiss();
             return true;
@@ -805,6 +832,11 @@ final class DemandPlayer extends FrameLayout {
 
     boolean handleKey(KeyEvent event) {
         int key = event.getKeyCode();
+        if (comments.isShown()) {
+            if (key != KeyEvent.KEYCODE_DPAD_LEFT) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) closeComments();
+            return true;
+        }
         if (fullscreen) {
             boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
             boolean timelineVisible = controls.getVisibility() == VISIBLE;
@@ -972,6 +1004,7 @@ final class DemandPlayer extends FrameLayout {
         removeCallbacks(openChannelPicker);
         removeCallbacks(hideInactiveControls);
         released = true;
+        comments.hide();
         removeCallbacks(ticker);
         if (request != null) request.dispose();
         if (dateRequest != null) dateRequest.dispose();
