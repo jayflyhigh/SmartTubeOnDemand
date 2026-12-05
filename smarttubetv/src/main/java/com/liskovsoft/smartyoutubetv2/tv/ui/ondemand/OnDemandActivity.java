@@ -162,10 +162,9 @@ public final class OnDemandActivity extends Activity {
     private TextView heading;
     private TextView status;
     private TextView pageAction;
-    private TextView save;
-    private TextView duration;
-    private TextView date;
-    private TextView priority;
+    private LinearLayout searchHeader;
+    private TextView searchTerm;
+    private ImageView filterButton;
     private TextView sort;
     private ImageView profile;
     private View homeSearch;
@@ -300,17 +299,49 @@ public final class OnDemandActivity extends Activity {
         line.setBackgroundColor(BORDER);
         browser.addView(line, new LinearLayout.LayoutParams(-1, dp(this, 2)));
 
-        LinearLayout columns = new LinearLayout(this);
-        columns.setPadding(0, dp(this, 14), 0, 0);
+        int columnGap = dp(this, 14);
+        LinearLayout columns = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int previewWidth = Math.max(0, MeasureSpec.getSize(width) - columnGap) / 2;
+                int centeredTop = (MeasureSpec.getSize(height) - previewWidth * 9 / 16) / 2;
+                int top = Math.max(columnGap, centeredTop);
+                if (getPaddingTop() != top) setPadding(0, top, 0, 0);
+                super.onMeasure(width, height);
+            }
+        };
         browser.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout left = column(this);
         columns.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
-        columns.addView(new View(this), new LinearLayout.LayoutParams(dp(this, 14), 0));
+        columns.addView(new View(this), new LinearLayout.LayoutParams(columnGap, 0));
         heading = text(this, "", 24, WHITE);
         heading.setSingleLine(true);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setPadding(0, 0, 0, dp(this, 8));
         left.addView(heading);
+
+        searchHeader = new LinearLayout(this);
+        searchHeader.setGravity(Gravity.CENTER_VERTICAL);
+        searchHeader.setPadding(0, 0, 0, dp(this, 8));
+        left.addView(searchHeader, new LinearLayout.LayoutParams(-1, -2));
+        searchTerm = action(this, "", this::confirmSaveSearch);
+        searchTerm.setSingleLine(true);
+        searchTerm.setEllipsize(TextUtils.TruncateAt.END);
+        FrameLayout termSlot = new FrameLayout(this);
+        searchHeader.addView(termSlot, new LinearLayout.LayoutParams(0, -2, 1));
+        termSlot.addView(searchTerm, new FrameLayout.LayoutParams(-2, -2));
+        searchTerm.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        filterButton = new ImageView(this);
+        filterButton.setImageResource(R.drawable.ondemand_filter);
+        filterButton.setContentDescription("Search filters");
+        int filterInset = dp(this, 10);
+        filterButton.setPadding(filterInset, filterInset, filterInset, filterInset);
+        filterButton.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        focusSurface(filterButton, false);
+        filterButton.setOnClickListener(view -> showSearchFilters());
+        LinearLayout.LayoutParams filterSize = new LinearLayout.LayoutParams(dp(this, 42), dp(this, 42));
+        filterSize.setMarginStart(dp(this, 8));
+        searchHeader.addView(filterButton, filterSize);
+        searchHeader.setVisibility(View.GONE);
 
         scroll = new ScrollView(this);
         scroll.setFocusable(false);
@@ -362,10 +393,6 @@ public final class OnDemandActivity extends Activity {
 
         addToTv = addSideAction(sideActions, this::addCurrentCollectionToTv);
         sort = addSideAction(sideActions, this::chooseSort);
-        duration = addSideAction(sideActions, this::chooseDuration);
-        date = addSideAction(sideActions, this::chooseDate);
-        priority = addSideAction(sideActions, this::choosePriority);
-        save = addSideAction(sideActions, this::saveSearch);
     }
 
     private void sizeHomeOptions() {
@@ -397,37 +424,31 @@ public final class OnDemandActivity extends Activity {
                 : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
-    private void updateFilters() {
-        duration.setText("Duration  ·  " + SearchFilters.DURATIONS[filters.duration]);
-        date.setText("Upload Date  ·  " + SearchFilters.DATES[filters.date]);
-        priority.setText("Prioritize  ·  " + SearchFilters.PRIORITIES[filters.priority]);
-        save.setText(isSaved(query) ? "Saved to YouTube TV" : "Save to YouTube TV");
-    }
-
-    private void chooseDuration() {
-        chooseFilter("Duration", SearchFilters.DURATIONS, filters.duration,
-                value -> filters.duration = value, duration);
-    }
-
-    private void chooseDate() {
-        chooseFilter("Upload Date", SearchFilters.DATES, filters.date, value -> filters.date = value, date);
-    }
-
-    private void choosePriority() {
-        chooseFilter("Prioritize", SearchFilters.PRIORITIES, filters.priority,
-                value -> filters.priority = value, priority);
-    }
-
-    private void chooseFilter(String title, String[] labels, int selected, Choice update, View button) {
-        browserDialog = choices(this, title, labels, selected, value -> {
-            if (value != selected) {
-                update.select(value);
-                search(query, origin, -1);
-            }
-        }, () -> {
-            browserDialog = null;
-            button.requestFocus();
-        });
+    private void showSearchFilters() {
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Search Filters");
+        String[] titles = {"Duration", "Upload Date", "Prioritize"};
+        String[][] values = {SearchFilters.DURATIONS, SearchFilters.DATES, SearchFilters.PRIORITIES};
+        int[] selected = {filters.duration, filters.date, filters.priority};
+        Choice[] updates = {value -> filters.duration = value, value -> filters.date = value,
+                value -> filters.priority = value};
+        for (int i = 0; i < titles.length; i++) {
+            final int category = i;
+            panel.addView(action(this, titles[i] + "  ·  " + values[i][selected[i]], () -> {
+                dialog.dismiss();
+                browserDialog = choices(this, titles[category], values[category], selected[category], value -> {
+                    if (value != selected[category]) {
+                        updates[category].select(value);
+                        search(query, origin, -1);
+                    }
+                }, () -> {
+                    browserDialog = null;
+                    filterButton.requestFocus();
+                });
+            }));
+        }
+        showDialog(dialog, panel);
+        panel.getChildAt(1).requestFocus();
     }
 
     private void showHome() {
@@ -439,15 +460,10 @@ public final class OnDemandActivity extends Activity {
         parentPage = null;
         query = null;
         collections.clear();
-        addToTv.setVisibility(View.GONE);
-        sort.setVisibility(View.GONE);
         heading.setText("Home");
         status.setText("");
         pageAction.setVisibility(View.GONE);
-        duration.setVisibility(View.GONE);
-        date.setVisibility(View.GONE);
-        priority.setVisibility(View.GONE);
-        save.setVisibility(View.GONE);
+        updateActions();
         clearRows();
         videoRows.clear();
         videos = new ArrayList<>();
@@ -765,12 +781,30 @@ public final class OnDemandActivity extends Activity {
         return false;
     }
 
-    private void saveSearch() {
-        if (query != null && !isSaved(query)) {
-            saved.add(query);
-            persistSaved();
-            updateFilters();
+    private void confirmSaveSearch() {
+        String term = query;
+        if (term == null) return;
+        boolean alreadySaved = isSaved(term);
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, alreadySaved
+                ? "Already added to YouTube TV" : "Add to YouTube TV?");
+        TextView label = text(this, term, 18, WHITE);
+        label.setMaxLines(2);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        panel.addView(label);
+        if (!alreadySaved) {
+            panel.addView(action(this, "Add to YouTube TV", () -> {
+                if (!isSaved(term)) {
+                    saved.add(term);
+                    persistSaved();
+                }
+                dialog.dismiss();
+            }));
         }
+        TextView close = action(this, alreadySaved ? "Close" : "Cancel", dialog::dismiss);
+        panel.addView(close);
+        showDialog(dialog, panel);
+        close.requestFocus();
     }
 
     private void persistSaved() {
@@ -938,7 +972,7 @@ public final class OnDemandActivity extends Activity {
     }
 
     private View firstSideAction() {
-        if (section == Section.SEARCH) return duration;
+        if (section == Section.SEARCH) return filterButton;
         if (addToTv.isShown()) return addToTv;
         if (section == Section.CHANNEL) return sort;
         return profile;
@@ -946,10 +980,9 @@ public final class OnDemandActivity extends Activity {
 
     private void updateActions() {
         boolean searching = section == Section.SEARCH;
-        duration.setVisibility(searching ? View.VISIBLE : View.GONE);
-        date.setVisibility(searching ? View.VISIBLE : View.GONE);
-        priority.setVisibility(searching ? View.VISIBLE : View.GONE);
-        save.setVisibility(searching ? View.VISIBLE : View.GONE);
+        heading.setVisibility(searching || section == Section.HOME ? View.GONE : View.VISIBLE);
+        searchHeader.setVisibility(searching ? View.VISIBLE : View.GONE);
+        if (searching) searchTerm.setText(query);
         sort.setVisibility(section == Section.CHANNEL ? View.VISIBLE : View.GONE);
         LibraryItem collection = currentLibraryItem();
         addToTv.setVisibility(collection != null ? View.VISIBLE : View.GONE);
@@ -958,7 +991,6 @@ public final class OnDemandActivity extends Activity {
                     : collection.channel ? "Add Channel to YouTube TV" : "Add Playlist to YouTube TV");
         }
         sort.setText(oldestFirst ? "Sort  ·  Old" : "Sort  ·  New");
-        if (searching) updateFilters();
     }
 
     private void openLibrary(Section destination) {
@@ -1322,7 +1354,12 @@ public final class OnDemandActivity extends Activity {
     }
 
     private final class BrowseSnapshot {
+        final BrowseSnapshot ancestor = parentPage;
         final Section previousSection = section;
+        final MediaItem previousCollection = collectionItem;
+        final String previousChannelId = channelId;
+        final String previousChannelVideoId = channelVideoId;
+        final boolean previousOldestFirst = oldestFirst;
         final String title = heading.getText().toString();
         final List<Video> previousVideos = videos;
         final List<MediaItem> previousCollections = new ArrayList<>(collections);
@@ -1336,13 +1373,17 @@ public final class OnDemandActivity extends Activity {
 
     private void restoreParent() {
         BrowseSnapshot previous = parentPage;
-        parentPage = null;
+        parentPage = previous.ancestor;
         stopPlayer();
         cancelRequest();
         clearRows();
         videoRows.clear();
         collections.clear();
         section = previous.previousSection;
+        collectionItem = previous.previousCollection;
+        channelId = previous.previousChannelId;
+        channelVideoId = previous.previousChannelVideoId;
+        oldestFirst = previous.previousOldestFirst;
         collectionSearchRow = null;
         if (isCollectionList() && collectionSearch == null) addCollectionSearchRow();
         heading.setText(previous.title);
@@ -1836,12 +1877,24 @@ public final class OnDemandActivity extends Activity {
         String author = video.getAuthor();
         if (!TextUtils.isEmpty(author)) details = TextUtils.isEmpty(details) ? author : author + "  ·  " + details;
         View row = mediaRow(video.getTitle(), details, video.getCardImageUrl(), false, () -> openVideo(index));
-        if (section == Section.SEARCH) row.setOnLongClickListener(view -> {
-            openChannel(video.channelId, video.mediaItem, video.videoId, video.getAuthor());
+        row.setOnLongClickListener(view -> {
+            showVideoActions(video);
             return true;
         });
         videoRows.add(row);
         appendRow(row);
+    }
+
+    private void showVideoActions(Video video) {
+        Dialog dialog = dialog(this);
+        LinearLayout panel = dialogPanel(this, "Video Options");
+        TextView channel = action(this, "Go to Channel", () -> {
+            dialog.dismiss();
+            openChannel(video.channelId, video.mediaItem, video.videoId, video.getAuthor());
+        });
+        panel.addView(channel);
+        showDialog(dialog, panel);
+        channel.requestFocus();
     }
 
     private View mediaRow(String name, CharSequence details, String artwork, boolean avatar, Runnable click) {
@@ -2009,12 +2062,19 @@ public final class OnDemandActivity extends Activity {
                 return firstSideAction().requestFocus();
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP && rows.hasFocus()
-                    && rows.getChildCount() > 0 && rows.getChildAt(0).hasFocus()) return profile.requestFocus();
+                    && rows.getChildCount() > 0 && rows.getChildAt(0).hasFocus()) {
+                return (section == Section.SEARCH ? searchTerm : profile).requestFocus();
+            }
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && searchHeader.hasFocus()) {
+                if (browserSelection != null) return browserSelection.requestFocus();
+                if (rows.getChildCount() > 0) return rows.getChildAt(0).requestFocus();
+            }
             if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN && profile.hasFocus()) {
                 if (browserSelection != null) return browserSelection.requestFocus();
                 return firstSideAction().requestFocus();
             }
-            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT && !fromRows && browserSelection != null) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT && !fromRows
+                    && !searchHeader.hasFocus() && browserSelection != null) {
                 return browserSelection.requestFocus();
             }
         }
